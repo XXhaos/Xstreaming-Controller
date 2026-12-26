@@ -52,7 +52,7 @@ struct ReadOnlySources: SourceSwitching {
         let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let fixture = PageFixture(js: try String(contentsOfFile: "build/offline-page.js", encoding: .utf8))
         let assets = ProcessInfo.processInfo.environment["XSC_TEST_ASSETS"] ?? "build/web"
-        let home = try String(contentsOfFile: assets + "/home.js", encoding: .utf8)
+        check(!FileManager.default.fileExists(atPath: assets + "/home.js"), "No home-page automation script is packaged")
         let stream = try String(contentsOfFile: assets + "/stream.js", encoding: .utf8)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -65,7 +65,7 @@ struct ReadOnlySources: SourceSwitching {
         window.alphaValue = 0.001
         window.orderFrontRegardless()
         defer { window.orderOut(nil) }
-        for path in ["home/", "stream/?bar", "stream/?idle"] {
+        for path in ["home/", "xcloud/", "stream/?bar", "stream/?idle"] {
             let target = "app://./zh/" + path
             view.load(URLRequest(url: URL(string: target)!))
             var ready = false
@@ -77,11 +77,9 @@ struct ReadOnlySources: SourceSwitching {
             }
             if !ready { print("Fixture error", (try? await view.evaluateJavaScript("window.fixtureError || location.pathname")) ?? "") }
             check(ready, "Non-network React fixture " + path)
-            if path == "home/" {
-                let answer = try await view.evaluateJavaScript(home + "(false)")
-                check(answer as? String == "started", "Production home bridge finds the primary React onPress")
-                let count = try await view.evaluateJavaScript("counters.starts === 1 && counters.prefs === 0")
-                check(count as? Bool == true, "Only the Start stream action runs")
+            if path == "home/" || path == "xcloud/" {
+                let inert = try await view.evaluateJavaScript("(" + stream + ") === null && counters.starts === 0 && counters.prefs === 0")
+                check(inert as? Bool == true && view.url?.absoluteString == target, "No start, navigation or preference changes on " + path)
                 continue
             }
             var videoReady = false
@@ -112,9 +110,18 @@ struct ReadOnlySources: SourceSwitching {
                 let board = NSPasteboard.withUniqueName()
                 defer { board.releaseGlobally() }
                 let capture = CaptureCoordinator(sources: ReadOnlySources(), clipboard: PasteboardImages(board), guardian: ReadOnlyGuard())
-                // The production host also renews the heartbeat during the
-                // sync wait. No virtual input is held.
-                _ = try await view.evaluateJavaScript("window.localTimer = setInterval(() => fixtureLink.status(false), 120); true")
+                // Match the production host's native heartbeat. WebKit can
+                // throttle a page-local timer when the test panel is offscreen.
+                let heartbeat = Task { @MainActor in
+                    var ticks = 0
+                    while !Task.isCancelled {
+                        let active = try? await view.evaluateJavaScript("fixtureLink.status(false)?.ready === true") as? Bool
+                        guard active == true else { return -1 }
+                        ticks += 1
+                        try? await Task.sleep(nanoseconds: 120_000_000)
+                    }
+                    return ticks
+                }
                 let start = ProcessInfo.processInfo.systemUptime
                 let result = await capture.run(available: { true }) { verified in
                     guard verified(), let size = try? await view.evaluateJavaScript("fixtureLink.capture()") as? Int,
@@ -125,7 +132,9 @@ struct ReadOnlySources: SourceSwitching {
                     }
                     return buffer.image
                 }
-                _ = try await view.evaluateJavaScript("clearInterval(window.localTimer); true")
+                heartbeat.cancel()
+                let ticks = await heartbeat.value
+                check(ticks >= 12, "Native heartbeat keeps the same session ready during the clipboard wait")
                 let delta = ProcessInfo.processInfo.systemUptime - start
                 let copy = board.data(forType: .png).flatMap { NSBitmapImageRep(data: $0) }
                 check(result == CaptureResult(.copied) && delta >= 2.95 && copy?.pixelsWide == 320 && copy?.pixelsHigh == 180,

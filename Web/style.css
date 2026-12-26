@@ -109,7 +109,5 @@ footer { color:#9aa4ac; border-top:1px solid #ffffff14; padding-top:13px; margin
 .vg-tools [data-pad-tool=close][data-armed=true],.vg-tools [data-pad-tool=close][data-armed=true]:hover { background:#ffb6a8; border-color:#ffd5c7; color:#431a13; font-weight:650; opacity:1; text-shadow:none; }
 .vg-tools button:disabled { opacity:.55; cursor:default; }
 .vg-toast { z-index:7; position:absolute; top:48px; left:50%; transform:translateX(-50%); width:max-content; max-width:82%; pointer-events:none; border-radius:12px; border:1px solid #ffffff30; padding:8px 14px; background:#101719ee; color:#f4f8f6; font-size:13px; line-height:1.5; text-align:center; box-shadow:0 4px 20px #0002; }
-.status .manual { margin-left:auto; white-space:nowrap; font-size:12px; color:#b1eec2; }
-.status .manual:hover { text-decoration:underline; }
 @media(max-width:340px) { .vg-tools { gap:4px; } .vg-tools [data-pad-tool] { padding:3px; gap:3px; } .vg-tools [data-pad-tool=capture],.vg-tools [data-pad-tool=close] { width:74px; } }
 @media(max-width:200px) { .vg-tools { transform:translateX(-50%) scale(.78); transform-origin:top center; } }

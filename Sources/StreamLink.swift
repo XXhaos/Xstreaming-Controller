@@ -50,11 +50,8 @@ final class StreamLink {
     var onChange: ((StreamInfo) -> Void)?
     var onExit: (() -> Void)?
     private let bridge: String
-    private let homeBridge: String
     private var targetID: String?
-    private var launchIntent: LaunchIntent?
     private var quitIntent: QuitIntent?
-    private var choosing = false
     var onIssue: ((String) -> Void)?
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     var sessionGeneration: Int { epoch }
@@ -72,23 +69,14 @@ final class StreamLink {
     private(set) var info = StreamInfo(phase: "starting")
     private static let scope = "xsc-stream-controller"
 
-    init(installation: Installation, script: String, home: String) throws {
+    init(installation: Installation, script: String) throws {
         pipe = try PrivatePipe(installation: installation)
         bridge = script
-        homeBridge = home
         pipe.onExit = { [weak self] in
             self?.timer?.invalidate()
             self?.closed = true
             self?.onExit?()
         }
-    }
-
-    func requestConsole() {
-        guard !closed, object == nil, session == nil, launchIntent == nil, quitIntent == nil else { return }
-        choosing = false
-        launchIntent = LaunchIntent(now: now, fromLibrary: info.phase == "waiting")
-        publish(StreamInfo(phase: "searching"))
-        nextProbe = 0
     }
 
     func start() {
@@ -113,7 +101,6 @@ final class StreamLink {
     private func tick() {
         guard !closed else { return }
         if !foreground && info.toolsAvailable { pause() }
-        if launchIntent?.valid(at: now, foreground: foreground) == false { launchIntent = nil }
         if let quitIntent, now >= quitIntent.until { stopFailed() }
         guard !inFlight else {
             if ProcessInfo.processInfo.systemUptime - lastActivity > 0.75 && info.toolsAvailable { pause() }
@@ -173,68 +160,16 @@ final class StreamLink {
             }
             guard pages.count == 1, let target = pages[0]["targetId"] as? String else {
                 self.misses = 0
-                if self.launchIntent != nil {
-                    let local = targets.filter {
-                        $0["type"] as? String == "page" && ($0["url"] as? String)?.hasPrefix("app://./") == true
-                    }
-                    let route = InputFilter.route(local.first?["url"] as? String ?? "")
-                    let fromLibrary = self.launchIntent?.fromLibrary == true
-                    if local.count == 1, self.foreground, let id = local.first?["targetId"] as? String,
-                       route == "home" || (fromLibrary && route == "xcloud") {
-                        self.tryHome(id, pass: pass)
-                        return
-                    }
-                    if !pages.isEmpty || local.count > 1 || (route == "xcloud" && !fromLibrary) { self.launchIntent = nil }
-                }
                 self.inFlight = false
-                self.publish(StreamInfo(phase: self.launchIntent != nil ? "searching" : self.choosing ? "choosing" : "waiting"))
+                self.publish(StreamInfo(phase: "waiting"))
                 return
             }
-            self.launchIntent = nil
-            self.choosing = false
             self.targetID = target
             self.publish(StreamInfo(phase: self.misses > 240 ? "unsupported" : "connecting"))
             self.pipe.request(.attach, ["targetId": target, "flatten": true]) { [weak self] response in
                 guard let self, self.epoch == pass, !self.closed else { return }
                 self.inFlight = false
                 if case .success(let result) = response { self.session = result["sessionId"] as? String }
-            }
-        }
-    }
-
-    private func tryHome(_ target: String, pass: Int) {
-        pipe.request(.attach, ["targetId": target, "flatten": true]) { [weak self] response in
-            guard let self else { return }
-            guard case .success(let result) = response, let token = result["sessionId"] as? String else {
-                self.inFlight = false
-                return
-            }
-            guard self.epoch == pass, !self.closed, self.foreground, let intent = self.launchIntent else {
-                self.pipe.request(.detach, ["sessionId": token])
-                self.inFlight = false
-                return
-            }
-            let allow = intent.allowConfigured(at: self.now) ? "true" : "false"
-            let move = intent.fromLibrary ? "true" : "false"
-            // Consume before dispatch. A missing reply can never duplicate a start.
-            self.launchIntent = nil
-            self.pipe.request(.open, ["expression": self.homeBridge + "(" + allow + "," + move + ")", "silent": true,
-                                      "returnByValue": true, "includeCommandLineAPI": false], session: token) { [weak self] packet in
-                guard let self else { return }
-                self.pipe.request(.detach, ["sessionId": token])
-                guard self.epoch == pass, !self.closed else { return }
-                self.inFlight = false
-                var pending = intent
-                guard case .success(let body) = packet, body["exceptionDetails"] == nil,
-                      let state = (body["result"] as? JSONObject)?["value"] as? String else { return }
-                if pending.retry(state, at: self.now), pending.valid(at: self.now, foreground: self.foreground) {
-                    self.launchIntent = pending
-                } else if state == "choose" {
-                    self.choosing = true
-                    self.publish(StreamInfo(phase: "choosing"))
-                } else if state == "started" {
-                    self.publish(StreamInfo(phase: "connecting"))
-                }
             }
         }
     }
@@ -323,7 +258,6 @@ final class StreamLink {
         guard !closed, let session, let object, let targetID, quitIntent == nil,
               foreground, info.toolsAvailable else { return }
         release()
-        launchIntent = nil
         epoch += 1
         let pass = epoch
         inFlight = true

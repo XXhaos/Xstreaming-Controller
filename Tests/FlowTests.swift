@@ -26,10 +26,8 @@ final class PrivatePipe {
     var installation: Installation
     let application: FakePlayer?
     var route = "home"
-    var starts = 0, visits = 0, exits = 0, captures = 0, forget = 0, chunkReads = 0
-    var startup = ["wait","started"]
+    var scans = 0, attachments = 0, scripts = 0, exits = 0, captures = 0, forget = 0, chunkReads = 0
     var acceptsClose = true
-    var missingReply = false
     var controls = true
     var playback = true
     var bytes = Data()
@@ -48,20 +46,15 @@ final class PrivatePipe {
         func answer(_ value: Any) { reply(.success(["result": ["value": value]])) }
         switch command {
         case .targets:
+            scans += 1
             reply(.success(["targetInfos":[["type":"page", "targetId":"fixture", "url":"app://./en/" + route + "/"]]]))
-        case .attach: reply(.success(["sessionId": "local-test"]))
+        case .attach:
+            attachments += 1
+            reply(.success(["sessionId": "local-test"]))
         case .open:
             guard let code = params["expression"] as? String, session == "local-test" else { fatalError("bad fixture request") }
-            if code.hasPrefix("fixtureHome") {
-                visits += 1
-                let action = startup.isEmpty ? "cancel" : startup.removeFirst()
-                if action == "started" {
-                    starts += 1
-                    if !missingReply { route = "stream" }
-                }
-                if missingReply { reply(.failure(.timedOut)) }
-                else { answer(action) }
-            } else if code == "fixtureStream", route == "stream" {
+            scripts += 1
+            if code == "fixtureStream", route == "stream" {
                 reply(.success(["result": ["objectId":"player-object"]]))
             } else { reply(.failure(.timedOut)) }
         case .call:
@@ -109,7 +102,7 @@ final class PrivatePipe {
         return check()
     }
     static func instance() throws -> StreamLink {
-        try StreamLink(installation: Installation(), script: "fixtureStream", home: "fixtureHome")
+        try StreamLink(installation: Installation(), script: "fixtureStream")
     }
     static func main() async throws {
         let link = try instance()
@@ -118,9 +111,15 @@ final class PrivatePipe {
             print("SKIP simulation requires a GUI login")
             return
         }
-        link.requestConsole()
         link.start()
-        require(await wait(4) { link.info.ready } && pipe.starts == 1 && pipe.visits == 2, "wait for console and start exactly once")
+        require(await wait(2) { pipe.scans >= 3 } && link.info.phase == "waiting" &&
+                pipe.attachments == 0 && pipe.scripts == 0, "launch only observes the console list, with no attach or script")
+        pipe.route = "xcloud"
+        let initial = pipe.scans
+        require(await wait(2) { pipe.scans >= initial + 2 } && link.info.phase == "waiting" &&
+                pipe.attachments == 0 && pipe.scripts == 0 && pipe.route == "xcloud", "no library navigation or cloud launch")
+        pipe.route = "stream" // Simulate the user choosing a game in the original app.
+        require(await wait(3) { link.info.ready } && pipe.attachments == 1 && pipe.scripts == 1, "attach only after manual stream selection")
         pipe.bytes = Data(repeating: 252, count: 3_000_001)
         let epoch = link.sessionGeneration
         let denied = await link.copyFrame(generation: epoch, verified: { false })
@@ -138,25 +137,22 @@ final class PrivatePipe {
         link.disconnectAndQuit()
         pipe.deferred?(.failure(.timedOut))
         require(pipe.exits == 1 && pipe.application?.exits == 0, "disconnect happens once before quit")
-        require(await wait(4) { pipe.application?.exits == 1 } && pipe.starts == 1, "exit follows stable return to home, no reconnection")
+        require(await wait(4) { pipe.application?.exits == 1 } && pipe.attachments == 1 && pipe.scripts == 1, "exit follows stable return to home, no reconnection")
         let stale = await link.copyFrame(generation: epoch, verified: { true })
         require(stale == nil && pipe.captures == 2, "old session cannot capture after disconnect")
         link.close()
         require(pipe.closed, "flush and close simulation")
         let manual = try instance()
+        manual.pipe.route = "stream"
         manual.start()
-        require(await wait(1) { manual.info.phase == "waiting" } && manual.pipe.visits == 0, "manual path cannot initiate a stream")
-        manual.pipe.startup = ["choose"]
-        manual.requestConsole()
-        require(await wait(2) { manual.info.phase == "choosing" } && manual.pipe.starts == 0, "multiple consoles require user choice")
+        require(await wait(2) { manual.info.ready }, "existing playback attaches")
+        manual.pipe.route = "home"
+        manual.pipe.playback = false
+        require(await wait(2) { manual.info.phase == "waiting" }, "manual disconnect returns to passive waiting")
+        let seen = manual.pipe.scans
+        require(await wait(2) { manual.pipe.scans >= seen + 2 } && manual.pipe.attachments == 1 &&
+                manual.pipe.scripts == 1 && manual.pipe.application?.exits == 0, "no restart after the user leaves a stream")
         manual.close()
-        let silent = try instance()
-        silent.pipe.startup = ["started", "started"]
-        silent.pipe.missingReply = true
-        silent.requestConsole()
-        silent.start()
-        require(await wait(2) { silent.info.phase == "waiting" } && silent.pipe.visits == 1 && silent.pipe.starts == 1, "lost reply never repeats Start stream")
-        silent.close()
         let refusal = try instance()
         refusal.pipe.route = "stream"
         refusal.pipe.acceptsClose = false

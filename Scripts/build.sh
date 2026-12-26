@@ -27,7 +27,7 @@ cp Resources/Info.plist "$bundle/"
 if [[ $mode == qa ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier local.xstreaming.controller.qa" "$bundle/Info.plist"
 fi
-cp -R Resources/{index.html,LICENSE-XStreaming.txt} build/web/{ui.js,ui.css,stream.js,home.js,LICENSE-*.txt} build/Controller.icns "$bundle/Resources/"
+cp -R Resources/{index.html,LICENSE-XStreaming.txt} build/web/{ui.js,ui.css,stream.js,LICENSE-*.txt} build/Controller.icns "$bundle/Resources/"
 bins=()
 for arch in "${arches[@]}"; do
   binary="$stage/$arch"

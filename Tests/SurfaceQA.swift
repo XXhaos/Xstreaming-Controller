@@ -108,7 +108,40 @@ final class SurfaceQA {
         await advance(300)
         let preview = await readLayout(settings.view)
         let heading = (try? await settings.view.evaluateJavaScript("document.querySelector('.primary').textContent")) as? String
-        ensure(heading?.contains("打开 XStreaming 串流") == true, "Main action names console streaming")
+        ensure(heading == "打开 XStreaming↗", "The 1.0.0 launch label is restored")
+        let launchMenu = NSMenu()
+        app.menuNeedsUpdate(launchMenu)
+        ensure(launchMenu.items.first?.title == "打开 XStreaming" &&
+               launchMenu.items.first?.action == #selector(ControllerApp.launch),
+               "Menu bar offers a single manual launch entry")
+        let previousCallback = settings.message
+        var requested: [String] = []
+        settings.message = { action, _ in requested.append(action) }
+        for (phase, label, action) in [
+            ("idle", "打开 XStreaming", "launch"),
+            ("external", "重新打开并连接", "reopen"),
+            ("waiting", "切回 XStreaming", "activate"),
+            ("ready", "切回 XStreaming", "activate")
+        ] {
+            settings.update(["preferences":Preferences().json, "phase":phase, "resetId":0,
+                             "keys":[String:String](), "native":false, "lang":"zh"])
+            await advance()
+            let title = (try? await settings.view.evaluateJavaScript("""
+                (() => {
+                  const button = document.querySelector(".primary");
+                  if (document.querySelector(".manual") || button.disabled) return "unexpected";
+                  button.click();
+                  return button.firstChild.textContent;
+                })()
+            """)) as? String
+            await advance()
+            ensure(title == label && requested == [action] && app.link == nil, "Offline primary-button behavior " + phase)
+            requested.removeAll()
+        }
+        settings.message = previousCallback
+        settings.update(["preferences":Preferences.read().json, "phase":"missing", "resetId":0,
+                         "keys":[String:String](), "native":false, "lang":"zh"])
+        await advance()
         let disabled = (try? await settings.view.evaluateJavaScript("""
           document.querySelector('[data-pad-tool=capture]').disabled && document.querySelector('[data-pad-tool=close]').disabled
         """)) as? Bool

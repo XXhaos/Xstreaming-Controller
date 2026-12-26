@@ -1,8 +1,9 @@
 XStreaming Controller 1.1.0 · Offline verification
-macOS arm64 / universal release / target macOS 13
+macOS arm64 / Universal release / target macOS 13
+Manual launch behavior restored from v1.0.0.
 
-Mapping, session, capture and restoration
------------------------------------------
+Mapping, passive attachment, session, capture and restoration
+-------------------------------------------------------------
 ✔ Default aliases and a fully remapped keyboard work through the real driver
 ✔ Unbound controls, unknown actions, invalid values and special names do not fall back to defaults
 ✔ Remapping a held key cannot release a different physical button
@@ -32,25 +33,25 @@ Mapping, session, capture and restoration
 ✔ Driver errors during a multi-button change or a release always restore the original fields
 ✔ Replacing the keyboard state retires only the old virtual fields
 ✔ A broken player API cannot defeat disconnect cleanup
-✔ Exact translated, original console buttons select only their primary callback
-✔ Multiple consoles never guess, respect existing default and avoid racing native startup
-✔ No launch when backgrounded, editing, loading, disabled, spoofed or on another route
-✔ A library visit can switch to Consoles only after an explicit request, never start a cloud title
+✔ The controller never opens a console or navigates a library on the user's behalf
+✔ The stream bridge stays inert on every supported console and cloud library route
 ✔ Disconnect ignores unrelated callbacks, stale players, dialogs and the power-off function
 ✔ Capture requires a single live media track and fails closed on missing, muted or tainted video
-ℹ tests 35
+ℹ tests 33
 ℹ suites 0
-ℹ pass 35
+ℹ pass 33
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 2082.756209
-Swift process, route, input and settings assertions passed: 149
+ℹ duration_ms 2131.236083
+Swift process, route, input and settings assertions passed: 159
 Read-only TIS probe: current ID available=true, enabled WeType mode=true
 PASS capture, restoration and named pasteboard assertions: 100
 PASS offline anonymous pipe: framing, ordering, large request, session, errors, timeout, child exit and closure
-PASS flow wait for console and start exactly once
+PASS flow launch only observes the console list, with no attach or script
+PASS flow no library navigation or cloud launch
+PASS flow attach only after manual stream selection
 PASS flow no media request before input-source verification
 PASS flow large frame transfer and cleanup
 PASS flow mid-transfer source change cancels and discards frame
@@ -60,16 +61,21 @@ PASS flow disconnect happens once before quit
 PASS flow exit follows stable return to home, no reconnection
 PASS flow old session cannot capture after disconnect
 PASS flow flush and close simulation
-PASS flow manual path cannot initiate a stream
-PASS flow multiple consoles require user choice
-PASS flow lost reply never repeats Start stream
+PASS flow existing playback attaches
+PASS flow manual disconnect returns to passive waiting
+PASS flow no restart after the user leaves a stream
 PASS flow manually started session attaches
 PASS flow failed disconnect never quits the player
 
 AppKit / WKWebView
 ------------------
 PASS Offline build cannot discover or start an installed player
-PASS Main action names console streaming
+PASS The 1.0.0 launch label is restored
+PASS Menu bar offers a single manual launch entry
+PASS Offline primary-button behavior idle
+PASS Offline primary-button behavior external
+PASS Offline primary-button behavior waiting
+PASS Offline primary-button behavior ready
 PASS Preview cannot capture or close, and has no lock control
 PASS Eye persists in hidden preview
 PASS Same eye button restores the preview
@@ -124,7 +130,7 @@ PASS WebKit resize 1380×800
 PASS WebKit resize 640×790
 PASS WebKit resize 1920×1080
 PASS Test ends with panel hidden and no player
-Panel / WebKit assertions: 56, failed: 0
+Panel / WebKit assertions: 61, failed: 0
 PASS offline Web / console-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
 PASS offline Web / cloud-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
 PASS offline Native / console-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
@@ -132,9 +138,11 @@ PASS offline Native / cloud-shaped route / 65 gamepad packets / 0 keyboard, mous
 
 Signed DMG / React, HeroUI and generated MediaStream
 ----------------------------------------------------
+PASS No home-page automation script is packaged
 PASS Non-network React fixture home/
-PASS Production home bridge finds the primary React onPress
-PASS Only the Start stream action runs
+PASS No start, navigation or preference changes on home/
+PASS Non-network React fixture xcloud/
+PASS No start, navigation or preference changes on xcloud/
 PASS Non-network React fixture stream/?bar
 PASS Synthetic MediaStream supplies a decoded frame
 PASS Production stream bridge discovers the React player
@@ -149,6 +157,7 @@ PASS Production stream bridge discovers the React player
 PASS Copied media dimensions independent of the 960×540 window
 PASS Red and blue video pixels preserved beneath a solid green UI layer
 PASS Frame was discarded after transferring
+PASS Native heartbeat keeps the same session ready during the clipboard wait
 PASS Actual active WeType readback, real frame, private pasteboard and 3-second wait, no source change
 PASS Disconnect can execute only once
 PASS Normal stop callback, never power-off
@@ -167,6 +176,7 @@ PASS offline Native / cloud-shaped route / 65 gamepad packets / 0 keyboard, mous
 PASS offline React page integration / HeroUI
 OK private install staging path
 OK verified controller bundle IDs and versions
+OK confirmed earlier and revised 1.1.0 builds
 OK no player or game will be interrupted
 OK only previous installed controller can close
 OK previous controller quit normally

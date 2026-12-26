@@ -37,14 +37,12 @@ enum CoreTests {
         check(!gate.armed && !gate.click(2, at: 19.3), "Expired click starts over")
         gate.cancel()
         check(!gate.click(2, at: 19.4), "Another action cancels confirmation")
-        var intent = LaunchIntent(now: 0)
-        check(intent.valid(at: 0, foreground: false), "Wait for first activation")
-        check(intent.valid(at: 1, foreground: true), "Recognize activation")
-        check(!intent.valid(at: 1.5, foreground: false), "Cancel on focus loss")
-        check(!intent.valid(at: 35, foreground: true), "Expired startup action")
-        check(intent.retry("configured", at: 1) && !intent.allowConfigured(at: 3.4), "Give upstream auto-connect priority")
-        check(intent.allowConfigured(at: 3.5) && intent.retry("wait", at: 4), "Bounded wait for console cards")
-        for answer in ["started", "choose", "cancel", "unknown"] { check(!intent.retry(answer, at: 1), "Never repeat a sent or ambiguous command") }
+        for language in ["en", "zh", "zht", "pt", "jp"] {
+            for route in ["home", "xcloud", "settings", "login"] {
+                check(!InputFilter.trustedStream("app://./" + language + "/" + route + "/"),
+                      "Never attach the player bridge before the user selects a stream")
+            }
+        }
         let records: (String, String) -> [JSONObject] = { route, id in
             [["type": "page", "targetId": id, "url": "app://./zh/" + route]]
         }

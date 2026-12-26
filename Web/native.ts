@@ -1,7 +1,7 @@
 import type { Preferences } from "./lib/gamepadLayout";
 import type { Action } from "./lib/virtualKeyboard";
 
-export type Phase = "choosing" | "searching" | "stopping" | "missing" | "external" | "idle" | "starting" | "waiting" | "connecting" | "ready" | "paused" | "locked" | "unmapped" | "unsupported" | "error";
+export type Phase = "stopping" | "missing" | "external" | "idle" | "starting" | "waiting" | "connecting" | "ready" | "paused" | "locked" | "unmapped" | "unsupported" | "error";
 
 export type Model = {
   phase: Phase;

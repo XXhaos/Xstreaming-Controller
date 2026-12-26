@@ -270,8 +270,8 @@ import WebKit
             updatePages()
         case "hide": toggleVisibility()
         case "activate": activatePlayer()
-        case "launch": startStream()
-        case "manual": openOnly()
+        case "launch": launch()
+        case "reopen": askToReopen()
         default: break
         }
     }
@@ -289,25 +289,14 @@ import WebKit
         suspendPad()
     }
 
-    @objc func startStream() { launch(connect: true) }
-    @objc func openOnly() { launch(connect: false) }
-
-    private func launch(connect: Bool) {
-        guard !ending, !reconnecting else { return }
-        if let link {
-            if connect && info.phase == "waiting" { link.requestConsole() }
-            activatePlayer()
-            return
-        }
-        guard let install = Installation.find() else { checkInstallation(); return }
-        if !install.running.isEmpty { askToReopen(connect: connect); return }
+    @objc func launch() {
+        guard link == nil, !ending, !reconnecting, let install = Installation.find() else { return }
+        if !install.running.isEmpty { checkInstallation(); return }
         guard let url = Bundle.main.url(forResource: "stream", withExtension: "js"),
-              let script = try? String(contentsOf: url, encoding: .utf8),
-              let second = Bundle.main.url(forResource: "home", withExtension: "js"),
-              let home = try? String(contentsOf: second, encoding: .utf8) else { return }
+              let script = try? String(contentsOf: url, encoding: .utf8) else { return }
         clearNotice()
         do {
-            let controller = try StreamLink(installation: install, script: script, home: home)
+            let controller = try StreamLink(installation: install, script: script)
             link = controller
             info = controller.info
             updatePages()
@@ -329,7 +318,6 @@ import WebKit
                 guard let self, self.link === controller else { return }
                 self.notify(self.local("未能确认安全断开，已保留 XStreaming。请在原版中手动断开。", "Disconnect could not be verified. XStreaming was left open. Please disconnect in the app."))
             }
-            if connect { controller.requestConsole() }
             controller.start()
             window.orderOut(nil)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self, weak controller] in
@@ -342,7 +330,7 @@ import WebKit
         }
     }
 
-    private func askToReopen(connect: Bool) {
+    @objc func askToReopen() {
         guard link == nil, !reconnecting, let running = Installation.find()?.running, running.count == 1 else {
             showSettings()
             return
@@ -358,17 +346,17 @@ import WebKit
         reconnecting = true
         info = StreamInfo(phase: "starting")
         updatePages()
-        waitForExit(app, attempts: 75, connect: connect)
+        waitForExit(app, attempts: 75)
     }
 
-    private func waitForExit(_ app: NSRunningApplication, attempts: Int, connect: Bool) {
+    private func waitForExit(_ app: NSRunningApplication, attempts: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             guard let self, !self.ending else { return }
             if app.isTerminated {
                 self.reconnecting = false
-                self.launch(connect: connect)
+                self.launch()
             } else if attempts > 0 {
-                self.waitForExit(app, attempts: attempts - 1, connect: connect)
+                self.waitForExit(app, attempts: attempts - 1)
             } else {
                 self.reconnecting = false
                 self.checkInstallation()
@@ -448,9 +436,10 @@ import WebKit
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        if link == nil || info.phase == "waiting" {
-            menu.addItem(item(local("打开 XStreaming 串流", "Start XStreaming stream"), #selector(startStream)))
-            menu.addItem(item(local("仅打开应用", "Open app only"), #selector(openOnly)))
+        if link == nil {
+            let external = info.phase == "external"
+            menu.addItem(item(external ? local("重新打开并连接…", "Reopen & Connect…") : local("打开 XStreaming", "Open XStreaming"),
+                              external ? #selector(askToReopen) : #selector(launch)))
         } else {
             menu.addItem(item(local("切回 XStreaming", "Return to XStreaming"), #selector(activatePlayer)))
         }

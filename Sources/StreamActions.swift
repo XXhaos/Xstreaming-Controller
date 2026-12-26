@@ -21,29 +21,6 @@ struct CloseConfirmation {
     }
 }
 
-/// A request never survives a stream, timeout, ambiguity or lost focus.
-/// The home page can be re-probed only after a no-action response.
-struct LaunchIntent {
-    let until: TimeInterval
-    var configuredAt: TimeInterval?
-    var observedForeground = false
-    var fromLibrary: Bool
-    init(now: TimeInterval, fromLibrary: Bool = false) { until = now + 35; self.fromLibrary = fromLibrary }
-    mutating func valid(at now: TimeInterval, foreground: Bool) -> Bool {
-        if foreground { observedForeground = true }
-        return now < until && (!observedForeground || foreground)
-    }
-    mutating func retry(_ result: String, at now: TimeInterval) -> Bool {
-        if result == "navigating" && fromLibrary { fromLibrary = false; return true }
-        if result == "configured", configuredAt == nil { configuredAt = now }
-        return result == "wait" || result == "configured"
-    }
-    func allowConfigured(at now: TimeInterval) -> Bool {
-        guard let configuredAt else { return false }
-        return now - configuredAt >= 2.5
-    }
-}
-
 struct QuitIntent {
     let target: String
     let until: TimeInterval

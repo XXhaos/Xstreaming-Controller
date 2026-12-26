@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 app="${1:-dist/XStreaming Controller.app}"
 bin="$app/Contents/MacOS/XStreaming Controller"
 res="$app/Contents/Resources"
-test -f "$bin" && test -f "$res/stream.js" && test -f "$res/home.js"
+test -f "$bin" && test -f "$res/stream.js" && test ! -e "$res/home.js"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = local.xstreaming.controller
 codesign --verify --deep --strict --all-architectures "$app"
 case "$(xcrun lipo -archs "$bin")" in
@@ -26,7 +26,7 @@ for arch in arm64 x86_64; do
     grep -q -- '--remote-debugging-pipe' "$work/$arch.strings"
     echo "$arch verified. No system key posting, global monitor, Accessibility, listening socket or QA symbols."
 done
-if grep -Eq 'diagnose|getVideoPlaybackQuality|XSC_QA_|Input\.dispatch|dispatchEvent\(|new KeyboardEvent|WebSocket\(|fetch\(|XMLHttpRequest|localStorage|sessionStorage|\.cookie|nodeIntegration' "$res/stream.js" "$res/home.js"; then
+if grep -Eq 'diagnose|getVideoPlaybackQuality|XSC_QA_|Input\.dispatch|dispatchEvent\(|new KeyboardEvent|WebSocket\(|fetch\(|XMLHttpRequest|localStorage|sessionStorage|\.cookie|nodeIntegration' "$res/stream.js"; then
   echo "Unsupported bridge operation found in release." >&2
   exit 1
 fi
@@ -36,8 +36,11 @@ done
 for required in 'image/png' 'drawImage' 'onDisconnect'; do
   grep -q "$required" "$res/stream.js"
 done
-grep -q 'onPress' "$res/home.js"
-if grep -Eq 'powerOff|onDisconnectPowerOff|getDisplayMedia|Page.captureScreenshot|CGWindowListCreateImage|screencapture' "$res/stream.js" "$res/home.js" "$work/"*.strings; then
+if grep -Eq 'startConsole|requestConsole|HomeScope|--auto-connect|location[.]assign[(]|Start XStreaming stream|Open app only|打开 XStreaming 串流|仅打开应用' "$res/stream.js" "$res/ui.js" "$work/"*.strings; then
+  echo "Unexpected automatic stream start in manual-launch release" >&2; exit 1
+fi
+grep -q 'Open XStreaming' "$res/ui.js"
+if grep -Eq 'powerOff|onDisconnectPowerOff|getDisplayMedia|Page.captureScreenshot|CGWindowListCreateImage|screencapture' "$res/stream.js" "$work/"*.strings; then
   echo "Unexpected power-off or desktop capture path" >&2; exit 1
 fi
 grep -q "connect-src 'none'" "$res/index.html"

@@ -10,7 +10,6 @@ import { connectVirtualKeyboard } from "../Web/lib/playerBridge";
 import { GamepadContacts } from "../Web/lib/gamepadContacts";
 import { dpadDirections, normalizedStick, layoutFor, gamepadDefaults, normalizePreferences, groups, groupSizes } from "../Web/lib/gamepadLayout";
 import { openStream } from "../Web/stream";
-import { startConsole } from "../Web/home";
 
 // Test fixtures only. The shipped bridge has no default keyboard keys.
 const defaults = {
@@ -253,7 +252,7 @@ test("Rejected focus, channel closure and disposal clear held input",()=>{
   }
 });
 test("No DOM keyboard dispatch or OS key posting in the bridge",()=>{
-  const source=["Web/stream.ts","Web/home.ts","Web/lib/streamTools.ts","Sources/Capture.swift",
+  const source=["Web/stream.ts","Web/lib/streamTools.ts","Sources/Capture.swift",
     "Sources/InputSources.swift","Sources/StreamActions.swift","Web/lib/playerBridge.ts","Web/lib/virtualKeyboard.ts",
     "Web/components/VirtualGamepad.tsx","Sources/PrivatePipe.swift","Sources/StreamLink.swift",
     "Sources/AppDelegate.swift","Sources/Windows.swift"].map(p=>readFileSync(p,"utf8")).join("\n");
@@ -495,60 +494,22 @@ test("A broken player API cannot defeat disconnect cleanup",()=>{
   }
 });
 
-function consolePage(labels, locale = "en") {
-  const hits = [];
-  const buttons = labels.map(([text, other], index) => ({
-    textContent: text, isConnected:true, disabled:false, getClientRects:()=>[{}],
-    nextElementSibling:{tagName:"BUTTON",textContent: other}, parentElement:{childElementCount:2},
-    getAttribute:()=>null, closest:()=>null,
-    ["__reactFiber$card"]:{return:{memoizedProps:{color:"primary",fullWidth:true,children:text,onPress:()=>hits.push(index)}}}
-  }));
-  const win={}; win.top=win;
-  const doc={hasFocus:()=>true,hidden:false,activeElement:null,querySelector:()=>null,querySelectorAll:()=>buttons};
-  Object.assign(globalThis,{window:win,document:doc,location:new URL("app://./"+locale+"/home/")});
-  return {buttons,hits,win,doc};
-}
-const card=["Start stream","Enable auto-connect"];
-const preferredCard=["Start stream","Auto-connect enabled"];
-test("Exact translated, original console buttons select only their primary callback",()=>{
-  for (const [locale,label,other] of [
-    ["en",...card],["zh","开始串流","启用快速连接"],["zht","開始串流","啟用快速連接"],
-    ["jp",...card],["pt","Iniciando o stream","Ativar conexão automática"],
-    ["zh","开机串流","启用快速连接"],["en","Power on and stream",card[1]]]) {
-    const s=consolePage([[label,other]],locale);
-    assert.equal(startConsole(false),"started");assert.deepEqual(s.hits,[0]);
+test("The controller never opens a console or navigates a library on the user's behalf",()=>{
+  for (const entry of ["Web/index.tsx", "Web/stream.ts", "Sources/StreamLink.swift", "Sources/PrivatePipe.swift", "Sources/AppDelegate.swift"]) {
+    const implementation = readFileSync(entry,"utf8");
+    assert.doesNotMatch(implementation,/--auto-connect|startConsole|requestConsole|location\.assign\(|\.onPress\(|Open app only|Start XStreaming stream|打开 XStreaming 串流/);
   }
 });
-test("Multiple consoles never guess, respect existing default and avoid racing native startup",()=>{
-  for(const labels of [[card,card],[preferredCard,preferredCard]]) {
-    const s=consolePage(labels);assert.equal(startConsole(true),"choose");assert.deepEqual(s.hits,[]);
+test("The stream bridge stays inert on every supported console and cloud library route",()=>{
+  const s = streamPage();
+  for (const lng of ["en","zh","zht","pt","jp"]) for (const path of ["home","xcloud"]) {
+    const href = "app://./" + lng + "/" + path + "/";
+    globalThis.location = new URL(href);
+    assert.equal(openStream(), null);
+    assert.equal(globalThis.location.href, href);
+    assert.deepEqual(Object.keys(s.listeners), []);
   }
-  const s=consolePage([card,preferredCard]);
-  assert.equal(startConsole(false),"configured");assert.deepEqual(s.hits,[]);
-  assert.equal(startConsole(true),"started");assert.deepEqual(s.hits,[1]);
-});
-test("No launch when backgrounded, editing, loading, disabled, spoofed or on another route",()=>{
-  for (const alter of [
-    s=>s.win.top={},s=>s.doc.hidden=true,s=>s.doc.hasFocus=()=>false,
-    s=>s.doc.activeElement={closest:()=>({})}, s=>s.doc.querySelector=()=>({}),
-    s=>s.buttons[0].disabled=true, s=>s.buttons[0].getAttribute=()=>"true",
-    s=>s.buttons[0].isConnected=false, s=>s.buttons[0].nextElementSibling.textContent="Delete",
-    s=>s.buttons[0].getClientRects=()=>[],s=>s.buttons[0]["__reactFiber$card"]=null,
-    s=>s.buttons[0]["__reactFiber$card"].return.memoizedProps.color="danger",
-    ()=>globalThis.location=new URL("https://example.org/en/home/"),
-    ()=>globalThis.location=new URL("app://./en/stream/"),
-    ()=>globalThis.location=new URL("app://./en/settings/"),
-    ()=>globalThis.location=new URL("app://user@./en/home/")]) {
-    const s=consolePage([card]);alter(s);
-    assert.notEqual(startConsole(true,true),"started");assert.deepEqual(s.hits,[]);
-  }
-});
-test("A library visit can switch to Consoles only after an explicit request, never start a cloud title",()=>{
-  const s=consolePage([card]);const nav=[];
-  globalThis.location={href:"app://./zh/xcloud/",pathname:"/zh/xcloud/",assign:p=>nav.push(p)};
-  assert.equal(startConsole(false),"cancel");assert.deepEqual(nav,[]);
-  assert.equal(startConsole(false,true),"navigating");
-  assert.deepEqual(nav,["/zh/home"]);assert.deepEqual(s.hits,[]);
+  s.f.verifyClean();
 });
 test("Disconnect ignores unrelated callbacks, stale players, dialogs and the power-off function",()=>{
   const s=streamPage(), b=openStream(), seen=[];

@@ -38,7 +38,7 @@ function MockPlayer({bar}: {bar: boolean}) {
   </>;
 }
 const root = createRoot(document.getElementById("root")!);
-const home = location.pathname.includes("home");
+const home = !location.pathname.includes("stream");
 flushSync(() => root.render(home ? <Home/> : <MockPlayer bar={location.search.includes("bar")} />));
 Object.assign(window, { counters });
 if (!home) {

@@ -9,10 +9,8 @@ import "./style.css";
 const overlay = location.hash === "#overlay";
 const info: Record<Phase, [string, string]> = {
   missing: ["未找到原版 XStreaming，请先将它放入“应用程序”。", "Install the official XStreaming app in Applications first."],
-  idle: ["打开后会连接默认主机或唯一的主机。", "Connect to the default or only console."],
+  idle: ["从这里打开原版 XStreaming，进入串流后自动显示手柄。", "Launch the original app here. Controls appear when streaming starts."],
   external: ["原版已在运行。请先结束串流，再重新打开以连接手柄。", "XStreaming is already running. End any stream, then reopen it here."],
-  choosing: ["有多台主机，请在 XStreaming 中选择要串流的主机。", "Choose a console in XStreaming to start the stream."],
-  searching: ["正在查找可连接的主机…", "Looking for a console…"],
   stopping: ["正在断开串流并退出 XStreaming…", "Disconnecting and quitting XStreaming…"],
   starting: ["正在打开原版 XStreaming…", "Opening XStreaming…"],
   waiting: ["已连接原版应用。进入主机或云游戏串流后，手柄会自动出现。", "Connected. Start Remote Play or a cloud game to show the controls."],
@@ -65,9 +63,8 @@ function Controller() {
     armed={model.armed} capturing={model.capturing} notice={model.notice}
     onLayout={layout => update({ virtual_gamepad_layout: layout })} />;
   if (overlay) return pad;
-  const isAttached = ["searching", "stopping", "choosing", "waiting", "ready", "paused", "locked", "connecting", "unsupported", "unmapped"].includes(phase);
+  const isAttached = ["stopping", "waiting", "ready", "paused", "locked", "connecting", "unsupported", "unmapped"].includes(phase);
   const inStream = ["ready", "paused", "locked", "unmapped"].includes(phase);
-  const resume = isAttached && phase !== "waiting";
   const busy = ["starting", "stopping", "missing"].includes(phase);
   const unbound = Object.keys(keys).length ? actions.filter(a => !keys[a]) : [];
   return <main>
@@ -83,8 +80,10 @@ function Controller() {
       </div>
       <div className="header-right">
         <button className="language" onClick={() => post("language", chinese ? "en" : "zh")}>{choose("EN", "中文")}</button>
-        <button className="primary" disabled={busy} onClick={() => post(resume ? "activate" : "launch")}>
-          {resume ? choose("切回 XStreaming", "Return to XStreaming") : choose("打开 XStreaming 串流", "Start XStreaming stream")}
+        <button className="primary" disabled={busy}
+          onClick={() => post(isAttached ? "activate" : phase === "external" ? "reopen" : "launch")}>
+          {isAttached ? choose("切回 XStreaming", "Return to XStreaming")
+            : phase === "external" ? choose("重新打开并连接", "Reopen & connect") : choose("打开 XStreaming", "Open XStreaming")}
           <span aria-hidden="true">↗</span>
         </button>
       </div>
@@ -92,7 +91,6 @@ function Controller() {
     <div className="status" role="status">
       <i data-state={inStream ? "on" : isAttached ? "waiting" : phase} />
       <span>{model.notice || info[phase][chinese ? 0 : 1]}</span>
-      {!busy && !resume && <button className="manual" onClick={() => post("manual")}>{choose("仅打开应用", "Open app only")}</button>}
       {inStream && <span className="kernel">{model.native ? "Native" : "Web"}</span>}
     </div>
     <section className="stage">
