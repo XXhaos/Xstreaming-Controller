@@ -1,9 +1,13 @@
 # 输入路径与安全边界
 
+[返回首页](README.md) · [使用指南](docs/USAGE.md) · [测试报告](TEST-REPORT.md)
+
+鼠标或触控板 → 非激活悬浮窗 → 动作与幅度校验 → 本地匿名管道 → 指定的串流页面 → 原版键盘映射与 Gamepad 输入通道。
+
 ## 上游依据
 
 - 对照 [XStreaming Desktop 源码](https://github.com/Geocld/XStreamingDesktop/tree/71a4fe212635644a81673422b638aacffcfbc668)。串流页创建 xStreamingPlayer 时将 `settings.input_mousekeyboard_maping` 传给 `input_mousekeyboard_config`，保留 `input_legacykeyboard`。原版的 `input_touch` 和 `ui_touchenabled` 均未改动。键位以当前播放器的实际配置为准。
-- 对照 [Android XStreaming 源码](https://github.com/Geocld/XStreaming/tree/74f91a9678f06902172a7a78572674da29a6c8c4)。`NativeTouchOverlay` 处理视频区域的触点坐标，`PortraitVirtualGamepad`、`VirtualGamepad`、`DPadView` 和摇杆组件提供布局及交互参考。Mac 版复用了本项目早期的 React 控件、布局、指针和映射代码。它使用 AppKit 与 Pointer Events，未移植 React Native 的触摸输入协议。
+- 对照 [Android XStreaming 源码](https://github.com/Geocld/XStreaming/tree/74f91a9678f06902172a7a78572674da29a6c8c4)。`NativeTouchOverlay` 处理视频区域的触点坐标，`PortraitVirtualGamepad`、`VirtualGamepad`、`DPadView` 和摇杆组件提供布局及交互参考。Mac 版使用 AppKit、React 与 Pointer Events，未移植 React Native 的触摸输入协议。
 - 离线测试使用 npm 中的 `xstreaming-player@0.3.4`。打包时把播放器类型和测试程序排除在应用之外，实际游戏使用原版运行中的播放器。
 
 ## 从鼠标到游戏
