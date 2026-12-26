@@ -1,6 +1,5 @@
-import KeyboardDriver, { type MouseKeyboardConfig } from "xstreaming-player/dist/Driver/Keyboard";
+import type KeyboardDriver from "xstreaming-player/dist/Driver/Keyboard";
 import type { InputFrame } from "xstreaming-player/dist/Channel/Input";
-import type xStreamingPlayer from "xstreaming-player";
 
 export const buttons = [
   "DPadUp", "DPadDown", "DPadLeft", "DPadRight", "A", "B", "X", "Y",
@@ -8,7 +7,7 @@ export const buttons = [
   "LeftTrigger", "RightTrigger", "LeftThumb", "RightThumb",
 ] as const;
 
-const axes = ["LeftThumbXAxis", "LeftThumbYAxis", "RightThumbXAxis", "RightThumbYAxis"] as const;
+export const axes = ["LeftThumbXAxis", "LeftThumbYAxis", "RightThumbXAxis", "RightThumbYAxis"] as const;
 type Axis = typeof axes[number];
 export type ButtonName = typeof buttons[number];
 export type Action = ButtonName | `${Axis}${"Plus" | "Minus"}`;
@@ -18,17 +17,16 @@ export const actions: Action[] = [...buttons, ...axes.flatMap(axis =>
   [`${axis}Plus`, `${axis}Minus`] as const
 )];
 
-// The keyboard editor displays the last alias if several keys map to one action.
 export function keysByAction(mapping: Mapping) {
   const result: Partial<Record<Action, string>> = {};
   for (const [key, action] of Object.entries(mapping || {})) {
-    if (key && actions.includes(action as Action)) result[action as Action] = key;
+    if (key && key.length <= 64 && !/[\x00-\x1f\x7f]/.test(key) && actions.includes(action as Action)) result[action as Action] = key;
   }
   return result;
 }
 
-// In player 0.3.4 "Plus" means the negative screen direction (left/up).
-// Let KeyboardDriver decide the sign. Only the magnitude is analog.
+// Player 0.3.4 maps Plus to left/up and Minus to right/down. The installed
+// keyboard driver determines the sign. We scale its digital result below.
 export function stickPressures(side: "Left" | "Right", x: number, y: number): Pressures {
   const result: Pressures = {};
   for (const [axis, amount] of [["X", x], ["Y", y]] as const) {
@@ -37,81 +35,101 @@ export function stickPressures(side: "Left" | "Right", x: number, y: number): Pr
   return result;
 }
 
+function field(action: Action) {
+  return action.replace(/(Plus|Minus)$/, "") as keyof InputFrame;
+}
+
+// Runs only inside the selected, connected XStreaming renderer. No key event
+// is posted to the DOM, AppKit, a hardware device or the system event queue.
 export class VirtualKeyboard {
   readonly keys: ReturnType<typeof keysByAction>;
   private driver: KeyboardDriver;
-  private held = new Set<Action>();
+  private held = new Map<Action, number>();
+  private physical = new Map<keyof InputFrame, number>();
+  private state: InputFrame;
 
-  constructor(mapping: Mapping) {
+  constructor(mapping: Mapping, driver: KeyboardDriver) {
     this.keys = keysByAction(mapping);
-    // The shipped driver's runtime constructor accepts the same flat map as
-    // stream.tsx. Never call start(): this instance has no window listeners.
-    this.driver = new KeyboardDriver({ ...mapping } as unknown as MouseKeyboardConfig);
+    this.driver = driver;
+    this.state = driver.requestState();
+  }
+
+  matches(mapping: Mapping) {
+    const next = keysByAction(mapping);
+    return this.driver.requestState() === this.state &&
+      actions.every(action => this.keys[action] === next[action]);
+  }
+
+  private press(action: Action, amount: number) {
+    const target = field(action);
+    const key = this.keys[action]!;
+    if ((this.driver._mouseKeyboardConfig as unknown as Mapping)?.[key] !== action) return;
+    const state = this.state;
+    if (!this.physical.has(target)) this.physical.set(target, state[target]);
+    this.driver.onKeyDown({ key });
+    if (target !== action) state[target] *= amount;
+    const existing = this.physical.get(target) || 0;
+    if (Math.abs(existing) > Math.abs(state[target])) state[target] = existing;
+  }
+
+  // Called after the app's real keyboard listener. Only an overlapping control
+  // matters. No physical keys are recorded, forwarded or logged.
+  physicalChanged(key: string) {
+    const action = (this.driver._mouseKeyboardConfig as unknown as Mapping)?.[key] as Action;
+    if (!actions.includes(action)) return;
+    const target = field(action);
+    if (!this.physical.has(target)) return;
+    if (this.driver.requestState() !== this.state) return;
+    this.physical.set(target, this.state[target]);
+    for (const [held, amount] of this.held) {
+      if (field(held) === target) this.press(held, amount);
+    }
   }
 
   update(pressures: Pressures): InputFrame {
-    const next = new Set(actions.filter(action => this.keys[action] && pressures[action] > 0));
-    // Release before pressing the opposite direction on a shared axis.
-    for (const action of this.held) {
-      if (!next.has(action)) this.driver.onKeyUp({ key: this.keys[action] });
+    try {
+      return this.transition(pressures);
+    } catch (error) {
+      // A driver may fail after mutating a field. Always restore every field
+      // we touched, including a partially processed multi-button transition.
+      this.restore();
+      throw error;
     }
-    for (const action of next) {
-      if (!this.held.has(action)) this.driver.onKeyDown({ key: this.keys[action] });
+  }
+
+  restore() {
+    for (const [target, value] of this.physical) this.state[target] = value;
+    this.physical.clear();
+    this.held.clear();
+  }
+
+  private transition(pressures: Pressures): InputFrame {
+    const next = new Map<Action, number>();
+    for (const action of actions) {
+      const amount = pressures[action];
+      if (this.keys[action] && typeof amount === "number" && Number.isFinite(amount) && amount > 0) {
+        next.set(action, Math.min(1, amount));
+      }
+    }
+    for (const action of this.held.keys()) {
+      if (next.has(action)) continue;
+      const target = field(action);
+      // The same key can have a new meaning after a live remap. Never
+      // release an unrelated action when retiring the previous binding.
+      const key = this.keys[action]!;
+      if (this.driver.requestState() === this.state &&
+          (this.driver._mouseKeyboardConfig as unknown as Mapping)?.[key] === action) {
+        this.driver.onKeyUp({ key });
+      }
+      this.state[target] = this.physical.get(target) || 0;
+      this.physical.delete(target);
+    }
+    for (const [action, amount] of next) {
+      if (this.held.get(action) !== amount) this.press(action, amount);
     }
     this.held = next;
-
-    const state = { ...this.driver.requestState() };
-    for (const axis of axes) {
-      const magnitude = pressures[`${axis}Plus`] || pressures[`${axis}Minus`] || 0;
-      state[axis] *= Math.min(1, magnitude);
-    }
-    return state;
+    return { ...this.state };
   }
 
-  get active() {
-    return this.held.size > 0;
-  }
-}
-
-// Web, Native and the keyboard-only fallback all converge on this per-session
-// queue. A separate mapped keyboard preserves real keys held across a click.
-// Keep the player's polling, packet encoding and 2P frames untouched.
-export function connectVirtualKeyboard(player: xStreamingPlayer) {
-  const channel = player.getChannelProcessor("input");
-  const original = channel.queueGamepadState;
-  let virtual: InputFrame | undefined;
-  let disposed = false;
-
-  const enqueue = (state: InputFrame) => {
-    if (!virtual || !state || state.GamepadIndex > 0) return original.call(channel, state);
-    return original.call(channel, channel.mergeState(state, virtual, undefined));
-  };
-
-  function write(state: InputFrame, active: boolean) {
-    if (disposed || (!active && !virtual)) return;
-    const previous = virtual;
-    virtual = active ? state : undefined;
-    if (active && !previous) channel.queueGamepadState = enqueue;
-    if (!active && channel.queueGamepadState === enqueue) channel.queueGamepadState = original;
-    if (player.getChannelProcessor("input") !== channel || channel._state !== "connected") return;
-
-    // Capture every edge, including down/up between two polls. The stock
-    // pressButtonStart/End API queues one mutable shadow object instead.
-    const physical = player._gamepad_kernal === "Native"
-      ? window.gpState
-      : player._inputDriver.requestStates()[0];
-    const keyboard = player._config.input_legacykeyboard
-      ? player._keyboardDriver.requestState() : undefined;
-    const base = keyboard ? channel.mergeState(physical, keyboard, undefined) : physical;
-    if (base) enqueue({ ...base });
-    else original.call(channel, { ...state });
-  }
-
-  return {
-    write,
-    dispose(neutral: InputFrame) {
-      write(neutral, false);
-      disposed = true;
-    },
-  };
+  get active() { return this.held.size > 0; }
 }

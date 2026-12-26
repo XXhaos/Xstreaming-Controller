@@ -1,0 +1,20 @@
+const { buildSync } = require("esbuild");
+const { execFileSync } = require("node:child_process");
+const { mkdirSync } = require("node:fs");
+process.chdir(require("node:path").resolve(__dirname, ".."));
+mkdirSync("build", { recursive: true });
+const run = (command, args) => execFileSync(command, args, { stdio: "inherit" });
+buildSync({
+  entryPoints: ["Tests/gamepad.test.ts"], outfile: "build/gamepad.test.cjs",
+  bundle: true, platform: "node", format: "cjs", packages: "external",
+  target: "node20",
+});
+run(process.execPath, ["--test", "--test-reporter=spec", "build/gamepad.test.cjs"]);
+if (process.platform === "darwin") {
+  run("xcrun", ["swiftc", "-swift-version", "5", "Sources/Preferences.swift", "Sources/PrivatePipe.swift",
+      "Sources/StreamLink.swift", "Tests/CoreTests.swift", "-o", "build/core-tests"]);
+  run("build/core-tests", []);
+  run("xcrun", ["swiftc", "-swift-version", "5", "Sources/PrivatePipe.swift",
+      "Tests/PipeTests.swift", "-o", "build/pipe-tests"]);
+  run("build/pipe-tests", []);
+} else console.log("Skipped AppKit-only checks. Run on macOS for full verification.");

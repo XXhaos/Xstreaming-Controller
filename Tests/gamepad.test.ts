@@ -1,0 +1,495 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import Keyboard from "xstreaming-player/dist/Driver/Keyboard";
+import Gamepad from "xstreaming-player/dist/Driver/Gamepad";
+import Input from "xstreaming-player/dist/Channel/Input";
+import Packet from "xstreaming-player/dist/Channel/Input/Packet";
+import { actions, axes, keysByAction, VirtualKeyboard, stickPressures } from "../Web/lib/virtualKeyboard";
+import { connectVirtualKeyboard } from "../Web/lib/playerBridge";
+import { GamepadContacts } from "../Web/lib/gamepadContacts";
+import { dpadDirections, normalizedStick, layoutFor, gamepadDefaults, normalizePreferences, groups, groupSizes } from "../Web/lib/gamepadLayout";
+import { openStream } from "../Web/stream";
+
+// Test fixtures only. The shipped bridge has no default keyboard keys.
+const defaults = {
+  ArrowLeft:"DPadLeft", ArrowRight:"DPadRight", ArrowUp:"DPadUp", ArrowDown:"DPadDown",
+  Enter:"A", k:"A", Backspace:"B", l:"B", j:"X", i:"Y", 1:"LeftTrigger", 2:"LeftShoulder",
+  3:"RightShoulder", 4:"RightTrigger", 5:"LeftThumb", 6:"RightThumb", a:"LeftThumbXAxisPlus",
+  d:"LeftThumbXAxisMinus", w:"LeftThumbYAxisPlus", s:"LeftThumbYAxisMinus", f:"RightThumbXAxisPlus",
+  h:"RightThumbXAxisMinus", t:"RightThumbYAxisPlus", g:"RightThumbYAxisMinus", n:"Nexus", v:"View", m:"Menu",
+};
+const custom = () => Object.fromEntries(actions.map((a,i) => ["virtual-fixture-" + i, a]));
+const zero = { x: 0, y: 0 };
+let devices = [];
+Object.defineProperty(globalThis, "navigator", { configurable:true, value:{getGamepads:() => devices} });
+const frameActive = frame => Object.entries(frame).filter(([k,v]) => k !== "GamepadIndex" && !!v).map(([k]) => k);
+function fixture(mapping=custom(), kernel="Web", coop=false) {
+  const previous = console.log;
+  let keyboard;
+  try { console.log = () => {}; keyboard = new Keyboard(mapping); }
+  finally { console.log = previous; }
+  devices = [];
+  const driver = new Gamepad();
+  const sent = [];
+  const transport = {readyState:"open", send: data => sent.push(data)};
+  let native;
+  let eligible = true;
+  const player = {
+    _elementHolder:"videoHolder", _webrtcClient:{connectionState:"connected"},
+    _config:{input_legacykeyboard:true, input_coop:coop}, _gamepad_index:-1,
+    _gamepad_kernal:kernel, _gamepad_deadzone:0, _edge_compensation:0, _gamepad_mix:false,
+    _keyboardDriver:keyboard, _inputDriver:driver, _force_trigger_rumble:"", _polling_rate:250,
+    getChannel: name => name==="input" ? transport : undefined,
+    getChannelProcessor: name => name==="input" ? input : undefined,
+  };
+  const input = new Input("input", player);
+  input.setState("connected");
+  driver.setApplication(player);
+  const bridge = connectVirtualKeyboard(player,{eligible:()=>eligible,nativeState:()=>native});
+  return {player, keyboard, input, driver, bridge, sent, transport,
+    setEligible:v=>{eligible=v}, setNative:v=>{native=v},
+    state:()=>({...keyboard.requestState()}),
+    drain:()=>input.getGamepadQueue(500),
+    verifyClean() {
+      assert.deepEqual(frameActive(keyboard.requestState()),[]);
+      assert.equal(input.getKeyboardQueueLength(),0);
+      assert.equal(input.getMouseQueueLength(),0);
+      assert.equal(input.getPointerQueueLength(),0);
+      assert.equal(input._isVirtualButtonPressing,false);
+      assert.equal(driver._isVirtualButtonPressing,false);
+    }
+  };
+}
+function physicalPad(pressed=[],axes=[0,0,0,0]) {
+  return {id:"Mock standard USB pad",connected:true,axes,
+    buttons:Array.from({length:17},(_,i)=>({value:pressed.includes(i)?1:0}))};
+}
+function packet(frames) {
+  const packet = new Packet(37);
+  packet.setData([],frames.slice(),[],[],[]);
+  const view = packet.toBuffer();
+  assert.equal(view.getUint16(0,true),2,"Only a Gamepad report must be sent");
+  assert.equal(view.getUint32(2,true),37);
+  assert.equal(view.getUint8(14),frames.length);
+  assert.equal(view.byteLength,15+23*frames.length);
+  return view;
+}
+test("Default aliases and a fully remapped keyboard work through the real driver",()=>{
+  for (const mapping of [defaults,custom()]) {
+    const f=fixture(mapping);
+    const calls=[];
+    for(const method of ["onKeyDown","onKeyUp"]) {
+      const orig=f.keyboard[method].bind(f.keyboard);
+      f.keyboard[method]=e=>{calls.push([method,e.key]);orig(e)};
+    }
+    assert.equal(Object.keys(f.bridge.keys).length,25);
+    for (const action of actions) {
+      const key=Object.entries(mapping).filter(([,a])=>a===action).at(-1)[0];
+      f.bridge.apply({[action]:1});
+      const target=action.replace(/(Plus|Minus)$/,"");
+      assert.deepEqual(frameActive(f.state()),[target]);
+      assert.equal(f.state()[target],action.endsWith("Plus")?-1:1);
+      f.bridge.release();
+      assert.deepEqual(calls.splice(0),[["onKeyDown",key],["onKeyUp",key]]);
+      f.verifyClean();
+    }
+    f.bridge.dispose();
+  }
+});
+test("Unbound controls, unknown actions, invalid values and special names do not fall back to defaults",()=>{
+  const f=fixture({ü:"B",q:"unknown", "":"A", ["a".repeat(100)]:"wrong"});
+  assert.deepEqual(f.bridge.keys,{B:"ü"});
+  for(const p of [{A:1},{B:NaN},{Z:1},{B:0},{B:Infinity},{B:-1},{constructor:1}])f.bridge.apply(p);
+  assert.deepEqual(f.drain(),[]);
+  f.verifyClean();
+  assert.deepEqual(keysByAction({["z".repeat(65)]:"A","\n":"B",q:"Nexus"}),{Nexus:"q"});
+});
+test("Remapping a held key cannot release a different physical button",()=>{
+  const mapping={x:"A",y:"B"};
+  const f=fixture(mapping);
+  f.keyboard.onKeyDown({key:"y"});
+  f.bridge.apply({A:1});
+  mapping.x="B"; mapping.z="A";
+  assert.equal(f.bridge.mappingCurrent(),false);
+  assert.equal(f.bridge.apply({A:1}),false);
+  assert.deepEqual(frameActive(f.state()),["B"]);
+  f.keyboard.onKeyUp({key:"y"});
+  f.verifyClean();
+  const next=fixture(mapping);
+  assert.equal(next.bridge.keys.A,"z");
+  next.bridge.apply({A:1});assert.equal(next.state().A,1);next.bridge.dispose();next.verifyClean();
+});
+test("All 15 digital bits and both trigger pressures reach the published player's serializer",()=>{
+  const f=fixture();
+  const mask={Nexus:2,Menu:4,View:8,A:16,B:32,X:64,Y:128,DPadUp:256,DPadDown:512,
+    DPadLeft:1024,DPadRight:2048,LeftShoulder:4096,RightShoulder:8192,LeftThumb:16384,RightThumb:32768};
+  for(const [name,value] of Object.entries(mask)){
+    f.bridge.apply({[name]:1});f.bridge.release();
+    const p=packet(f.drain());
+    assert.equal(p.getUint8(15),0);
+    assert.equal(p.getUint16(16,true),value,name);
+    assert.equal(p.getUint16(39,true),0);
+  }
+  f.bridge.apply({LeftTrigger:1,RightTrigger:1});f.bridge.release();
+  const p=packet(f.drain());
+  for(const off of [26,28]){assert.equal(p.getUint16(off,true),65535);assert.equal(p.getUint16(off+23,true),0)}
+  f.verifyClean();
+});
+test("Both analog sticks retain fractional magnitude, invert Y on the wire and recenter",()=>{
+  const f=fixture();
+  const v={...stickPressures("Left",-0.34,0.65),...stickPressures("Right",0.29,-0.77)};
+  f.bridge.apply(v);
+  for(const [i,n] of [-0.34,0.65,0.29,-0.77].entries())assert.equal(f.state()[axes[i]],n);
+  f.bridge.apply({...stickPressures("Left",0.71,0),...stickPressures("Right",-0.13,0.72)});
+  assert.equal(f.state().LeftThumbXAxis,0.71);assert.equal(f.state().LeftThumbYAxis,0);
+  f.bridge.release();
+  const p=packet(f.drain());
+  for (const [i,n] of [-0.34,-0.65,0.29,0.77].entries()) {
+    assert.equal(p.getInt16(18+i*2,true),Math.trunc(32767*n));
+    assert.equal(p.getInt16(18+i*2+46,true),0);
+  }
+  f.verifyClean();
+});
+test("Quick alternating clicks preserve every down/up edge before polling",()=>{
+  const f=fixture();
+  for(let i=0;i<80;i++){f.bridge.apply({A:1});f.bridge.release()}
+  let count=0;
+  while(f.input.getGamepadQueueLength()){
+    const frames=f.input.getGamepadQueue();
+    const p=packet(frames);
+    for(let i=0;i<frames.length;i++) assert.equal(p.getUint16(16+i*23,true),count++%2?0:16);
+  }
+  assert.equal(count,160);f.verifyClean();
+});
+test("Long mouse holds survive the original input channel's polling loop",()=>{
+  const f=fixture();
+  const realInterval=globalThis.setInterval,realTimeout=globalThis.setTimeout;
+  const timers=[];
+  try {
+    globalThis.setTimeout=()=>0;
+    globalThis.setInterval=(fn,ms)=>{timers.push({fn,ms});return 1};
+    f.input.start();
+    const poll=timers.find(t=>t.ms===4).fn;
+    f.bridge.apply({B:1,RightShoulder:1,RightThumbXAxisMinus:0.68});
+    for(let i=0;i<150;i++)poll();
+    f.bridge.release();poll();
+    assert.equal(f.sent.length,152);
+    for(const p of f.sent.slice(1,-1)){
+      assert.equal(p.getUint16(0,true),2);
+      assert.equal(p.getUint16(16,true),32|8192);
+      assert.equal(p.getInt16(22,true),Math.trunc(32767*0.68));
+    }
+    assert.equal(f.sent.at(-1).getUint16(16,true),0);
+    f.verifyClean();
+  } finally {globalThis.setInterval=realInterval;globalThis.setTimeout=realTimeout}
+});
+test("A real keyboard key already held, pressed later, or released during a virtual hold is preserved",()=>{
+  const f=fixture(defaults);
+  const real=(key,down)=>{f.keyboard[down?"onKeyDown":"onKeyUp"]({key});f.bridge.physicalChanged(key)};
+  real("k",true);real("j",true);
+  f.bridge.apply({A:1,Y:1});f.bridge.release();
+  assert.equal(f.state().A,1);assert.equal(f.state().X,1);
+  real("k",false);real("j",false);
+  f.bridge.apply({A:1,LeftThumbXAxisMinus:0.4});real("Enter",true);real("a",true);
+  assert.equal(f.state().LeftThumbXAxis,-1);
+  f.bridge.release();assert.equal(f.state().A,1);assert.equal(f.state().LeftThumbXAxis,-1);
+  real("a",false);real("Enter",false);
+  f.bridge.apply({B:1});real("l",true);real("l",false);
+  assert.equal(f.state().B,1);f.bridge.release();f.verifyClean();
+});
+test("Web kernel combines a mocked physical pad with the keyboard and preserves it on release",()=>{
+  const f=fixture();
+  devices=[physicalPad([1,5],[0.73,0,-0.33,0])];
+  f.bridge.apply({A:1,LeftThumbXAxisPlus:0.44,RightThumbYAxisMinus:0.23});
+  f.bridge.release();const [a,b]=f.drain();
+  assert.equal(a.B,1);assert.equal(a.RightShoulder,1);assert.equal(a.A,1);
+  assert.equal(a.LeftThumbXAxis,0.73);assert.equal(a.RightThumbYAxis,0.23);
+  assert.equal(b.B,1);assert.equal(b.RightShoulder,1);assert.equal(b.A,0);assert.equal(b.RightThumbYAxis,0);
+  f.verifyClean();
+});
+test("Web co-op leaves player 2 and its original mapping alone",()=>{
+  const f=fixture(defaults,"Web",true);
+  devices=[physicalPad([2]),physicalPad([1,7])];
+  f.bridge.apply({A:1,LeftTrigger:1});
+  const [one,two]=f.driver.requestStates();
+  assert.equal(one.GamepadIndex,0);assert.equal(one.X,1);assert.equal(one.A,1);
+  assert.equal(two.GamepadIndex,1);assert.equal(two.A,0);assert.equal(two.LeftTrigger,0);
+  assert.equal(two.B,1);assert.equal(two.RightTrigger,1);
+  assert.deepEqual(f.drain().map(frame=>frame.GamepadIndex),[0]);
+  f.bridge.release();f.verifyClean();
+});
+test("Loss of a selected physical gamepad slot cannot trap a virtual key",()=>{
+  const f=fixture();f.player._gamepad_index=3;
+  f.bridge.apply({X:1});f.bridge.release();
+  assert.deepEqual(f.drain().map(frame=>frame.X),[1,0]);f.verifyClean();
+});
+test("Native kernel polls the existing snapshot during holds and restores both gates",async()=>{
+  const f=fixture(defaults,"Native");
+  f.setNative({...f.state(),B:1,LeftThumbYAxis:0.56});
+  f.bridge.apply({X:1,RightTrigger:1});
+  assert.ok(f.input._isVirtualButtonPressing && f.driver._isVirtualButtonPressing);
+  await new Promise(r=>setTimeout(r,45));
+  f.setNative({...f.state(),X:0,RightTrigger:0,Y:1});
+  await new Promise(r=>setTimeout(r,30));
+  f.bridge.release();
+  const frames=f.drain();
+  assert.ok(frames.length>2);assert.equal(frames[0].B,1);assert.equal(frames[0].LeftThumbYAxis,0.56);
+  assert.ok(frames.slice(0,-1).every(v=>v.X===1&&v.RightTrigger===1));
+  assert.equal(frames.at(-1).Y,1);assert.equal(frames.at(-1).X,0);
+  f.verifyClean();
+  f.driver._isVirtualButtonPressing=true;
+  assert.equal(f.bridge.apply({A:1}),false);assert.equal(f.driver._isVirtualButtonPressing,true);
+  f.driver._isVirtualButtonPressing=false;f.verifyClean();
+});
+test("Rejected focus, channel closure and disposal clear held input",()=>{
+  for(const mode of ["Web","Native"]){
+    const f=fixture(defaults,mode);
+    f.bridge.apply({X:1,DPadDown:1,RightThumbYAxisPlus:0.8});
+    f.setEligible(false);assert.equal(f.bridge.apply({B:1}),false);f.verifyClean();
+    f.setEligible(true);f.bridge.apply({Nexus:1});f.input._state="closed";
+    f.bridge.dispose();assert.equal(f.bridge.apply({A:1}),false);f.verifyClean();
+  }
+});
+test("No DOM keyboard dispatch or OS key posting in the bridge",()=>{
+  const source=["Web/stream.ts","Web/lib/playerBridge.ts","Web/lib/virtualKeyboard.ts",
+    "Web/components/VirtualGamepad.tsx","Sources/PrivatePipe.swift","Sources/StreamLink.swift",
+    "Sources/AppDelegate.swift","Sources/Windows.swift"].map(p=>readFileSync(p,"utf8")).join("\n");
+  assert.doesNotMatch(source,/dispatchEvent\s*\(|new\s+KeyboardEvent|Input\.dispatch|CGEvent|NSEvent\.addGlobal|RegisterEventHotKey|AXUIElement|osascript|NSAppleScript|--remote-debugging-port|\.postToPid|\/dev\/uinput/);
+});
+
+test("Eight-way D-pad, center dead zone and stick circular limit",()=>{
+  const dirs=[["DPadRight"],["DPadRight","DPadDown"],["DPadDown"],["DPadLeft","DPadDown"],
+              ["DPadLeft"],["DPadLeft","DPadUp"],["DPadUp"],["DPadRight","DPadUp"]];
+  for(let i=0;i<8;i++){
+    const theta=i*Math.PI/4;
+    assert.deepEqual(dpadDirections(Math.cos(theta),Math.sin(theta)),dirs[i]);
+  }
+  assert.deepEqual(dpadDirections(0.08,0.11),[]);
+  assert.deepEqual(normalizedStick(0.015,-0.05),zero);
+  const v=normalizedStick(3,4);
+  assert.ok(Math.abs(Math.hypot(v.x,v.y)-1)<1e-6);
+  assert.ok(Math.abs(v.x-0.6)<1e-6);
+  assert.ok(normalizedStick(0.3,0).x<normalizedStick(0.7,0).x);
+});
+test("Independent contact ownership, cancellation and leaving a button",()=>{
+  const c=new GamepadContacts();
+  c.down(1,"A",zero,false);c.down(2,"A",zero,false);c.down(3,"LeftShoulder",zero,false);
+  c.up(1);assert.deepEqual(c.snapshot().pressures,{A:1,LeftShoulder:1});
+  c.move(2,{x:0.85,y:0.85});assert.deepEqual(c.snapshot().pressures,{LeftShoulder:1});
+  c.move(2,zero);c.up(2);c.up(3,true);assert.deepEqual(c.snapshot().pressures,{});
+  c.down(1,"DPad",{x:0.7,y:-0.5},true);
+  assert.deepEqual(c.snapshot().pressures,{DPadRight:1,DPadUp:1});
+  c.move(1,{x:0.3,y:0.8});assert.deepEqual(c.snapshot().pressures,{DPadDown:1});
+  c.move(1,{x:1.4,y:0.2});c.up(1);assert.deepEqual(c.snapshot().pressures,{});
+  c.down(5,"Y",zero,true);c.up(5,true);assert.deepEqual(c.snapshot().pressures,{});
+});
+test("Pin two mouse buttons, drag a stick, toggle a pin and release all",()=>{
+  const c=new GamepadContacts();
+  for(const name of ["A","RightTrigger"]) { c.down(1,name,zero,true);c.up(1); }
+  c.down(1,"LeftStick",zero,false);c.move(1,{x:0.65,y:0.45});
+  const s=c.snapshot();
+  assert.equal(s.pinned.size,2);assert.equal(s.pressures.A,1);assert.equal(s.pressures.RightTrigger,1);
+  assert.ok(s.pressures.LeftThumbXAxisMinus>0.5);assert.ok(s.pressures.LeftThumbYAxisMinus>0.3);
+  c.releasePointers();assert.deepEqual(c.snapshot().left,zero);assert.equal(c.snapshot().pinned.size,2);
+  c.down(1,"A",zero,true);c.up(1);assert.deepEqual(c.snapshot().pressures,{RightTrigger:1});
+  c.clear();assert.deepEqual(c.snapshot().pressures,{});
+});
+test("A joystick remains captured outside the circle then returns to center",()=>{
+  const c=new GamepadContacts();
+  c.down(1,"LeftStick",zero,false);c.down(2,"RightStick",zero,false);
+  c.down(3,"RightStick",{x:1,y:0},false);assert.equal(c.has(3),false);
+  c.move(1,{x:-4,y:0});c.move(2,{x:0,y:5});
+  assert.deepEqual(c.snapshot().pressures,{LeftThumbXAxisPlus:1,RightThumbYAxisMinus:1});
+  c.up(1);assert.deepEqual(c.snapshot().pressures,{RightThumbYAxisMinus:1});
+  c.up(2,true);assert.deepEqual(c.snapshot().right,zero);assert.deepEqual(c.snapshot().pressures,{});
+});
+test("Partially bound pads expose only mapped buttons and axis directions to the UI and transport",()=>{
+  const c=new GamepadContacts();
+  c.down(1,"DPad",{x:0.7,y:-0.7},true);c.up(1);
+  c.down(2,"LeftStick",{x:0.3,y:-0.65},false);
+  c.down(3,"RightStick",{x:-0.73,y:-0.25},false);
+  const r=c.snapshot({DPadRight:"fixture-right",LeftThumbYAxisPlus:"fixture-up"});
+  assert.deepEqual([...r.pinned],["DPadRight"]);
+  assert.deepEqual(Object.keys(r.pressures),["DPadRight","LeftThumbYAxisPlus"]);
+  assert.equal(r.left.x,0);assert.ok(r.left.y<0);assert.deepEqual(r.right,zero);
+  assert.deepEqual(c.snapshot({}).pressures,{});
+  c.clear();assert.deepEqual(c.snapshot().pressures,{});
+});
+test("75,000 deterministic mixed events end neutral without stale keys",()=>{
+  let seed=90210;
+  const random=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/2**32);
+  const c=new GamepadContacts(),f=fixture(defaults);
+  const surfaces=["A","B","X","Y","LeftStick","RightStick","DPad","LeftTrigger","RightShoulder","Nexus"];
+  for(let i=0;i<75000;i++) {
+    const id=Math.floor(random()*5),op=random(),p={x:random()*3-1.5,y:random()*3-1.5};
+    if(op<0.31)c.down(id,surfaces[Math.floor(random()*surfaces.length)],p,random()<0.2);
+    else if(op<0.65)c.move(id,p);
+    else if(op<0.96)c.up(id,random()<0.2);
+    else c.clear();
+    const s=c.snapshot();f.bridge.apply(s.pressures);
+    if(i%97===0)f.drain();
+    if(i%499===0){c.clear();f.bridge.release();f.verifyClean()}
+  }
+  f.bridge.dispose();f.verifyClean();
+});
+test("All standard sizes, presets and scales stay inside the window and avoid collisions",()=>{
+  const sizes=[[480,320],[640,360],[800,500],[1280,772],[1440,900],[1728,1117],[1920,1080],[2560,1440],
+               [3440,1440],[3840,2160],[1024,768],[600,920],[390,850],[720,720],[812,305]];
+  for(const [width,height]of sizes)for(const preset of ["standard","raised","inset"])for(const scale of [0.65,1,1.25,1.5]){
+    const settings={...gamepadDefaults,virtual_gamepad_scale:scale,virtual_gamepad_position:preset};
+    const l=layoutFor(width,height,settings);
+    const rects=groups.map(name=>{
+      const p=l.position(name);const [w,h]=groupSizes[name];
+      const x2=p.x+w*l.scale,y2=p.y+h*l.scale;
+      assert.ok(p.x>=-0.01&&p.y>=-0.01&&x2<=width+0.01&&y2<=height+0.01,JSON.stringify({width,height,scale,name,p,x2,y2}));
+      return {...p,x2,y2,name};
+    });
+    for(const [i,a]of rects.entries())for(const b of rects.slice(i+1)){
+      const horizontal=Math.min(a.x2,b.x2)-Math.max(a.x,b.x);
+      const vertical=Math.min(a.y2,b.y2)-Math.max(a.y,b.y);
+      assert.ok(horizontal<=0.01||vertical<=0.01,JSON.stringify({width,height,preset,scale,a:a.name,b:b.name,horizontal,vertical}));
+    }
+  }
+});
+test("Dragged positions and invalid preference values are bounded",()=>{
+  const p=normalizePreferences({virtual_gamepad_scale:20,virtual_gamepad_opacity:-10,virtual_gamepad_position:"unknown",
+    virtual_gamepad_layout:{face:{x:-5,y:23},dpad:{x:NaN,y:0},other:{x:0.3,y:0.3}}});
+  assert.equal(p.virtual_gamepad_scale,1.5);assert.equal(p.virtual_gamepad_opacity,0.15);
+  assert.equal(p.virtual_gamepad_position,"standard");assert.deepEqual(p.virtual_gamepad_layout,{face:{x:0,y:1}});
+  for(const name of groups){
+    const layout=layoutFor(1440,900,p);
+    const rel=layout.relative(name,{x:1e5,y:-100});
+    assert.deepEqual(rel,{x:1,y:0});
+    for(const [w,h] of [[1920,1080],[640,480],[430,870]]){
+      const next=layoutFor(w,h,{...p,virtual_gamepad_layout:{[name]:rel}});
+      assert.ok(next.position(name).x+groupSizes[name][0]*next.scale<=w);
+      assert.ok(next.position(name).y>=0);
+      assert.ok(Math.abs(next.relative(name,next.position(name)).x-1)<0.0001);
+    }
+  }
+});
+
+function streamPage(){
+  const f=fixture(defaults);
+  let focus=true,modal=false,editing=false;
+  const listeners={};
+  const eventSource=()=>({
+    addEventListener(k,fn){(listeners[k]??=new Set()).add(fn)},
+    removeEventListener(k,fn){listeners[k]?.delete(fn)},
+    dispatchEvent(){ throw Error("No keyboard or DOM event may be dispatched by the controller"); }
+  });
+  const holder={isConnected:true,["__reactFiber$owned"]:{return:{
+    alternate:{memoizedState:{memoizedState:false,next:{memoizedState:f.player}}}
+  }}};
+  const win={...eventSource(),screenX:61,screenY:33,innerWidth:1280,innerHeight:772,outerHeight:800};
+  win.top=win;
+  const doc={...eventSource(),getElementById:id=>id==="videoHolder"?holder:null,hidden:false,pointerLockElement:null,
+    activeElement:{closest:()=>editing?{}:null},hasFocus:()=>focus,querySelector:()=>modal?{}:null};
+  Object.assign(globalThis,{window:win,document:doc,location:new URL("app://./en/stream/?serverid=test")});
+  return {f,win,doc,holder,listeners,
+    emit:k=>{for(const fn of listeners[k]||[])fn({})},
+    focus:v=>{focus=v},modal:v=>{modal=v},editing:v=>{editing=v}};
+}
+test("Attaches only to a connected, compatible original player on a permitted main-frame route",()=>{
+  const s=streamPage();
+  for(const link of ["https://example.com/en/stream/","app://./en/home","app://evil/en/stream/",
+      "app://./zh/settings/","app://user@./en/stream/","app://.:8000/en/stream/","app://./en/stream/sub/"]){
+    globalThis.location=new URL(link);assert.equal(openStream(),null);
+  }
+  globalThis.location=new URL("app://./zh/stream/?serverid=xcloud_sample");
+  s.win.top={};assert.equal(openStream(),null);s.win.top=s.win;
+  s.f.transport.readyState="closed";assert.equal(openStream(),null);s.f.transport.readyState="open";
+  s.f.player._webrtcClient.connectionState="connecting";assert.equal(openStream(),null);
+  s.f.player._webrtcClient.connectionState="connected";
+  const bridge=openStream();
+  try {
+    const status=bridge.status();assert.equal(status.ready,true);assert.equal(status.y,61);
+    assert.equal(status.width,1280);assert.equal(status.height,772);
+    assert.equal(Object.keys(status.keys).length,25);assert.equal("diagnose" in bridge,false);
+    assert.equal(Object.values(s.win).includes(bridge),false);
+  } finally {bridge?.dispose()}
+  assert.ok(Object.values(s.listeners).every(set=>set.size===0));
+});
+test("Blur, modal, text editing, hidden document, pointer lock and closed page all fail neutral",()=>{
+  const s=streamPage();const b=openStream();
+  try{
+    for(const [stop,resume]of [
+      [()=>s.focus(false),()=>s.focus(true)], [()=>s.modal(true),()=>s.modal(false)],
+      [()=>s.editing(true),()=>s.editing(false)], [()=>s.doc.hidden=true,()=>s.doc.hidden=false],
+      [()=>s.doc.pointerLockElement={},()=>s.doc.pointerLockElement=null],
+      [()=>s.f.player._config.input_legacykeyboard=false,()=>s.f.player._config.input_legacykeyboard=true]]){
+      assert.equal(b.apply({A:1,LeftThumbXAxisMinus:0.55}),true);stop();
+      assert.equal(b.status().ready,false);assert.equal(b.apply({X:1}),false);
+      s.f.verifyClean();resume();assert.equal(b.status().ready,true);
+    }
+    for(const event of ["blur","visibilitychange","pointerlockchange"]){
+      b.apply({Y:1});s.emit(event);s.f.verifyClean();
+    }
+    b.apply({B:1});s.emit("pagehide");s.f.verifyClean();assert.equal(b.status(),null);
+    assert.ok(Object.values(s.listeners).every(set=>set.size===0));
+  }finally{b.dispose()}
+});
+test("Live remap, navigation, player replacement and disconnect invalidate the previous object",()=>{
+  for(const invalidate of [
+    s=>{s.f.keyboard._mouseKeyboardConfig={k:"X",r:"A"}},
+    s=>{globalThis.location=new URL("app://./en/home/")},
+    s=>{s.holder.isConnected=false},s=>{s.f.transport.readyState="closed"},
+    s=>{s.f.player._keyboardDriver={}},s=>{s.f.player._webrtcClient.connectionState="disconnected"}]){
+    const s=streamPage();const b=openStream();
+    try { b.apply({A:1});invalidate(s);assert.equal(b.status(),null);assert.equal(b.apply({A:1}),false);s.f.verifyClean() }
+    finally{b.dispose()}
+  }
+});
+test("A crashed helper cannot leave virtual buttons pressed in the player",async()=>{
+  const s=streamPage(),b=openStream();
+  try{
+    assert.equal(b.apply({LeftTrigger:1,Y:1,RightThumbXAxisMinus:0.45}),true);
+    await new Promise(r=>setTimeout(r,1530));
+    s.f.verifyClean();assert.equal(b.status(),null);
+    assert.ok(Object.values(s.listeners).every(set=>set.size===0));
+  }finally{b.dispose()}
+});
+
+test("Driver errors during a multi-button change or a release always restore the original fields",()=>{
+  for (const mode of ["Web","Native"]) for (const method of ["onKeyDown","onKeyUp"]) {
+    const f=fixture(defaults,mode);
+    f.keyboard.onKeyDown({key:"j"});
+    f.bridge.apply({A:1,LeftThumbXAxisMinus:0.55});
+    const original=f.keyboard[method].bind(f.keyboard);
+    f.keyboard[method]=e=>{original(e);throw Error("offline driver failure")};
+    if(method==="onKeyDown") assert.equal(f.bridge.apply({B:1,LeftThumbYAxisPlus:0.72,Y:1}),false);
+    else f.bridge.release();
+    f.keyboard[method]=original;
+    assert.deepEqual(frameActive(f.state()),["X"]);
+    f.keyboard.onKeyUp({key:"j"});f.verifyClean();
+    assert.equal(f.bridge.apply({Y:1}),true);f.bridge.release();f.verifyClean();
+  }
+});
+test("Replacing the keyboard state retires only the old virtual fields",()=>{
+  const f=fixture(defaults,"Native");
+  const old=f.keyboard.requestState();
+  f.bridge.apply({A:1,RightTrigger:1});
+  const next={...f.state(),RightTrigger:0,X:1};
+  f.keyboard._keyboardState=next;
+  assert.equal(f.bridge.mappingCurrent(),false);
+  f.bridge.dispose();
+  assert.deepEqual(frameActive(old),[]);
+  assert.deepEqual(frameActive(next),["A","X"]);
+  assert.equal(f.driver._isVirtualButtonPressing,false);
+});
+test("A broken player API cannot defeat disconnect cleanup",()=>{
+  for(const change of [
+    s=>{s.f.keyboard.requestState=()=>{throw Error("already closed")}},
+    s=>{s.f.player.getChannel=()=>{throw Error("already closed")}},
+    s=>{s.f.player.getChannelProcessor=()=>{throw Error("already closed")}},
+  ]) {
+    const s=streamPage(),b=openStream(),old=s.f.keyboard.requestState();
+    try {
+      b.apply({A:1,RightThumbYAxisPlus:0.32});change(s);
+      assert.equal(b.status(),null);
+      assert.deepEqual(frameActive(old),[]);
+      assert.ok(Object.values(s.listeners).every(set=>set.size===0));
+    } finally {b.dispose()}
+  }
+});

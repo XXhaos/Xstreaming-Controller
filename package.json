@@ -8,7 +8,9 @@
     "build": "bash Scripts/build.sh",
     "dmg": "bash Scripts/dmg.sh",
     "typecheck": "tsc --noEmit",
-    "test": "node Scripts/test.cjs"
+    "test": "node Scripts/test.cjs",
+    "test:ui": "bash Scripts/test-ui.sh",
+    "test:fullscreen": "bash Scripts/test-fullscreen.sh"
   },
   "dependencies": {
     "react": "18.3.1",

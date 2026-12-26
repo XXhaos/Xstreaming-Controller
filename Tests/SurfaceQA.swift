@@ -1,0 +1,285 @@
+#if QA
+import AppKit
+import WebKit
+
+// Offline smoke tests. All mouse messages are delivered directly to an
+// in-process test window. There is no system event posting or player link.
+@MainActor
+final class SurfaceQA {
+    private let app: ControllerApp
+    private var samples: [[String: Double]] = []
+    private var boxes: [String: [Double]] = [:]
+    private var failures = 0
+    private var number = 0
+    private var pulses = 0
+    private var checks = 0
+    private var panel: GamepadPanel { app.panel }
+    private var pad: LocalView { app.padPage }
+    private var settings: LocalView { app.settingsPage }
+    private var latest: [String: Double] { samples.last ?? [:] }
+
+    init(_ app: ControllerApp) { self.app = app }
+
+    func ensure(_ value: Bool, _ name: String) {
+        checks += 1
+        if !value { failures += 1 }
+        print(value ? "PASS" : "FAIL", name)
+    }
+
+    func advance(_ ms: Int = 85) async {
+        try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
+    }
+
+    func readLayout(_ view: WKWebView) async -> [String: [Double]] {
+        let script = """
+        Object.fromEntries([...document.querySelectorAll('[data-pad],[data-pad-tool]')].map(b=>{
+          const r=b.getBoundingClientRect()
+          return [b.dataset.pad || b.dataset.padTool, [r.left+r.width/2,r.top+r.height/2,r.width,r.height]]
+        }))
+        """
+        return (try? await view.evaluateJavaScript(script)) as? [String: [Double]] ?? [:]
+    }
+
+    func mouse(_ type: NSEvent.EventType, _ name: String, _ xOffset: Double = 0, _ yOffset: Double = 0) {
+        guard let b = boxes[name], b.count == 4 else { ensure(false, "missing " + name); return }
+        let point = NSPoint(x: b[0] + xOffset * b[2], y: panel.frame.height - b[1] - yOffset * b[3])
+        number += 1
+        if let e = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+            context: nil, eventNumber: number, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+            panel.sendEvent(e)
+        } else { ensure(false, "construct local event") }
+    }
+
+    func tap(_ key: String, secondary: Bool = false) async {
+        mouse(secondary ? .rightMouseDown : .leftMouseDown, key)
+        await advance(35)
+        mouse(secondary ? .rightMouseUp : .leftMouseUp, key)
+        await advance()
+    }
+
+    // Read only aggregate event counts. No event tap, key codes or content.
+    func counts() -> [UInt32] {
+        [CGEventType.keyDown, .keyUp, .flagsChanged].map {
+            CGEventSource.counterForEventType(.combinedSessionState, eventType: $0)
+        }
+    }
+
+    func settingsMouse(_ type: NSEvent.EventType, _ x: Double, _ y: Double) {
+        let view = settings.view
+        let local = NSPoint(x: x, y: view.isFlipped ? y : view.bounds.height - y)
+        number += 1
+        if let e = NSEvent.mouseEvent(with: type, location: view.convert(local, to: nil), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: app.window.windowNumber,
+            context: nil, eventNumber: number, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
+            app.window.sendEvent(e)
+        }
+    }
+
+    func run() async {
+        let initial = UserDefaults.standard.data(forKey: Preferences.defaultsKey)
+        let code = await exercise()
+        // Offline fixtures contain only the test panel's validated numerical
+        // samples. They are never obtained from a live stream or keyboard.
+        if code == 0, let bytes = try? JSONEncoder().encode(samples) {
+            let out = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("build/panel-frames.json")
+            try? bytes.write(to: out, options:.atomic)
+        }
+        if let initial { UserDefaults.standard.set(initial, forKey: Preferences.defaultsKey) }
+        else { UserDefaults.standard.removeObject(forKey: Preferences.defaultsKey) }
+        print("Panel / WebKit assertions: \(checks), failed: \(failures)")
+        fflush(stdout)
+        exit(code)
+    }
+
+    private func exercise() async -> Int32 {
+        for _ in 0..<90 {
+            if pad.ready && settings.ready { break }
+            await advance(100)
+        }
+        ensure(Installation.find() == nil && app.link == nil && pad.ready && settings.ready,
+               "Offline build cannot discover or start an installed player")
+        guard pad.ready && settings.ready && app.link == nil else { return 2 }
+        await advance(300)
+        let preview = await readLayout(settings.view)
+        ensure(preview["A"] != nil && preview["RightStick"] != nil && preview["Nexus"] != nil, "Preview renders the controls")
+        _ = try? await settings.view.evaluateJavaScript("document.querySelector('.reset').click()")
+        await advance()
+        let ranges = (try? await settings.view.evaluateJavaScript("""
+          Array.from(document.querySelectorAll('input[type=range]'),(el,i)=>{
+            const r=el.getBoundingClientRect();return [r.left+r.width*(i===0?0.28:0.71),r.top+r.height/2]
+          })
+        """)) as? [[Double]] ?? []
+        for point in ranges where point.count == 2 {
+            settingsMouse(.leftMouseDown, point[0], point[1])
+            await advance(45)
+            settingsMouse(.leftMouseUp, point[0], point[1])
+            await advance()
+        }
+        let changed = Preferences.read()
+        ensure(changed.virtual_gamepad_opacity < 0.55 && changed.virtual_gamepad_scale > 1.05, "Opacity and scale saved after native slider clicks")
+        let wasEnabled = changed.virtual_gamepad_enabled
+        _ = try? await settings.view.evaluateJavaScript("document.querySelector('[role=switch]').click()")
+        await advance()
+        ensure(Preferences.read().virtual_gamepad_enabled != wasEnabled, "Enable / hide switch saved")
+        _ = try? await settings.view.evaluateJavaScript("document.querySelector('[role=switch]').click()")
+        await advance()
+        _ = try? await settings.view.evaluateJavaScript("document.querySelector('.edit').click()")
+        await advance()
+        if let pt = await readLayout(settings.view)["Y"] {
+            settingsMouse(.leftMouseDown, pt[0], pt[1])
+            await advance(45)
+            settingsMouse(.leftMouseDragged, pt[0] - 44, pt[1] - 47)
+            await advance()
+            settingsMouse(.leftMouseUp, pt[0] - 44, pt[1] - 47)
+            await advance()
+        }
+        ensure(Preferences.read().virtual_gamepad_layout["face"] != nil, "Native settings drag persists the face-button group")
+        _ = try? await settings.view.evaluateJavaScript("document.querySelector('.edit').click()")
+        await advance()
+        let settingScript = """
+        (()=>{document.querySelectorAll('.segmented button')[1].click();return true})()
+        """
+        _ = try? await settings.view.evaluateJavaScript(settingScript)
+        await advance(140)
+        ensure(Preferences.read().virtual_gamepad_position == "raised", "Preset persisted through AppKit")
+        _ = try? await settings.view.evaluateJavaScript("document.querySelector('.reset').click()")
+        await advance(140)
+        let reset = Preferences.read()
+        ensure(reset.virtual_gamepad_position == "standard" && reset.virtual_gamepad_layout.isEmpty &&
+               reset.virtual_gamepad_scale == 1 && reset.virtual_gamepad_opacity == 0.6, "Reset persisted through AppKit")
+        app.window.orderOut(nil)
+        await advance(180)
+        let keys = Dictionary(uniqueKeysWithValues: InputFilter.all.map { ($0, "test-" + $0) })
+        pad.message = { [weak self] kind, value in
+            guard let self else { return }
+            if kind == "regions" { self.panel.receive(value) }
+            if kind == "heartbeat" { self.pulses += 1 }
+            if kind == "input", let payload = value as? JSONObject,
+               let state = InputFilter.sanitize(payload["pressures"]) {
+                self.samples.append(state)
+            }
+        }
+        let prefs = Preferences()
+        let model: JSONObject = ["preferences":prefs.json, "phase":"ready", "resetId":100,
+                                 "keys":keys, "native":false, "lang":"zh"]
+        let visible = NSScreen.main?.visibleFrame ?? CGRect(x:0,y:0,width:1280,height:720)
+        panel.present(in: CGRect(x:visible.minX + 15, y:visible.minY + 15, width:960, height:540))
+        pad.update(model)
+        await advance(450)
+        boxes = await readLayout(pad.view)
+        ensure(boxes.count == 18, "All 16 controls plus two toolbar buttons are present")
+        ensure(panel.isVisible && !panel.isKeyWindow && !panel.isMainWindow &&
+               !panel.canBecomeKey && !panel.canBecomeMain && !panel.isOpaque &&
+               panel.styleMask.contains(.nonactivatingPanel), "Transparent nonactivating panel")
+        guard boxes["A"] != nil else { return 2 }
+        var partial = model
+        partial["keys"] = ["B":"test-B"]
+        pad.update(partial)
+        await advance(120)
+        let limited = (try? await pad.view.evaluateJavaScript("""
+          ['A','DPad','LeftStick','RightStick'].every(name =>
+            document.querySelector('[data-pad="'+name+'"]').getAttribute('aria-disabled') === 'true')
+          """)) as? Bool
+        let partialStart = samples.count
+        await tap("A")
+        await tap("DPad", secondary:true)
+        await tap("RightStick")
+        ensure(limited == true && samples.dropFirst(partialStart).allSatisfy { $0.isEmpty },
+               "Unbound controls cannot emit input or acquire a pin")
+        pad.update(model)
+        await advance(120)
+        let trace = ProcessInfo.processInfo.environment["XSC_TRACE_DRAG"] == "1"
+        if trace {
+            _ = try? await pad.view.evaluateJavaScript("""
+              window.traces = [];
+              for (const kind of ['pointerdown','pointermove','pointerup','lostpointercapture','pointercancel']) {
+                window.addEventListener(kind, e => window.traces.push([kind,e.pointerId,e.buttons,e.clientX,e.clientY,e.target?.dataset?.pad].join('/')),true)
+              }
+              true
+            """)
+        }
+        let beforeKeys = counts()
+        let beforeModifiers = NSEvent.modifierFlags
+        let beforeFocus = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        for name in ["A","B","X","Y","LeftTrigger","RightTrigger","LeftShoulder","RightShoulder",
+                     "Menu","View","Nexus","LeftThumb","RightThumb"] {
+            let start = samples.count
+            await tap(name)
+            ensure(samples.dropFirst(start).contains { $0[name] == 1 } && latest.isEmpty, "Mouse down/up " + name)
+        }
+        ensure(beforeKeys == counts() && beforeModifiers == NSEvent.modifierFlags, "No system key or modifier events during all 13 button clicks")
+        ensure(beforeFocus == NSWorkspace.shared.frontmostApplication?.processIdentifier && !panel.isKeyWindow, "No foreground or key-window change during mouse input")
+        mouse(.leftMouseDown, "DPad", 0.32, 0)
+        await advance()
+        ensure(latest == ["DPadRight":1], "D-pad right")
+        mouse(.leftMouseDragged, "DPad", 0.26, -0.26)
+        await advance()
+        ensure(latest == ["DPadRight":1, "DPadUp":1], "D-pad diagonal")
+        mouse(.leftMouseUp, "DPad", 0.26, -0.26)
+        await advance()
+        ensure(latest.isEmpty, "D-pad neutral")
+        for side in ["Left", "Right"] {
+            let name = side + "Stick"
+            let field = side + "ThumbXAxisMinus"
+            mouse(.leftMouseDown, name)
+            await advance(40)
+            mouse(.leftMouseDragged, name, 0.15, 0)
+            await advance()
+            let partial = latest[field] ?? 0
+            mouse(.leftMouseDragged, name, 0.62, 0)
+            await advance()
+            if trace { print("axis", name, partial, latest) }
+            ensure((0.25...0.7).contains(partial) && (latest[field] ?? 0) > 0.96, side + " continuous fractional drag and clamp")
+            mouse(.leftMouseUp, name, 0.62, 0)
+            await advance()
+            ensure(latest.isEmpty, side + " recentered on mouse up")
+        }
+        mouse(.leftMouseDown, "A"); await advance()
+        mouse(.leftMouseDragged, "A", 1.4, 0); await advance()
+        if trace {
+            print("Local PointerEvent trace", (try? await pad.view.evaluateJavaScript("window.traces.slice(-22)")) ?? "")
+        }
+        ensure(latest.isEmpty, "Moving outside a button releases it before mouse up")
+        mouse(.leftMouseUp, "A", 1.4, 0); await advance()
+        let first = samples.count
+        for _ in 0..<12 {
+            mouse(.leftMouseDown, "X"); await advance(14)
+            mouse(.leftMouseUp, "X"); await advance(14)
+        }
+        await advance(160)
+        ensure(samples.dropFirst(first).filter { $0["X"] == 1 }.count == 12 && latest.isEmpty, "12 rapid mouse clicks")
+        await tap("LeftTrigger", secondary:true)
+        await tap("RightTrigger", secondary:true)
+        let startPulses = pulses
+        await advance(950)
+        ensure(latest == ["LeftTrigger":1, "RightTrigger":1] && pulses > startPulses, "Secondary clicks pin both triggers and renew the hold")
+        boxes = await readLayout(pad.view)
+        await tap("release")
+        ensure(latest.isEmpty, "Release-all toolbar button clears both pins")
+        boxes = await readLayout(pad.view)
+        await tap("hold")
+        await tap("X"); await tap("A")
+        ensure(latest == ["X":1, "A":1], "Primary mouse can hold two buttons with Hold mode")
+        pad.reset(); await advance(150)
+        ensure(latest.isEmpty, "Native reset clears Hold mode")
+        mouse(.leftMouseDown, "Y"); await advance(125)
+        ensure(latest["Y"] == 1, "Mouse held, not a single tap")
+        await advance(700)
+        ensure(latest.isEmpty, "Lost mouse-up safety net")
+        mouse(.leftMouseUp, "Y")
+        for (w,h) in [(640,360),(1380,800),(640,790),(1920,1080)] {
+            panel.present(in: CGRect(x:visible.minX,y:visible.minY,width:CGFloat(w),height:CGFloat(h)))
+            await advance(180)
+            let placements = await readLayout(pad.view)
+            ensure(placements.count == 18 && placements.values.allSatisfy { r in
+                r[0]-r[2]/2 >= -1 && r[1]-r[3]/2 >= -1 && r[0]+r[2]/2 <= Double(w)+1 && r[1]+r[3]/2 <= Double(h)+1
+            }, "WebKit resize \(w)×\(h)")
+        }
+        panel.dismiss()
+        ensure(!panel.isVisible && app.link == nil, "Test ends with panel hidden and no player")
+        return failures == 0 ? 0 : 1
+    }
+}
+#endif

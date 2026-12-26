@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
-import { useTranslation } from "next-i18next";
-import type xStreamingPlayer from "xstreaming-player";
-import { GamepadContacts, type Surface } from "../lib/gamepadContacts";
+import { post, t } from "../native";
+import { GamepadContacts, outside, type Surface } from "../lib/gamepadContacts";
 import { groups, groupSizes, layoutFor, type Group, type Point, type Positions, type Preferences } from "../lib/gamepadLayout";
-import { connectVirtualKeyboard, VirtualKeyboard, type ButtonName, type Mapping } from "../lib/virtualKeyboard";
+import type { Action, ButtonName } from "../lib/virtualKeyboard";
+
+declare const __PAD_ICONS__: Record<string, string>;
 
 type Props = {
   preferences: Preferences;
-  mapping: Mapping;
-  player?: xStreamingPlayer;
+  keys: Partial<Record<Action, string>>;
+  preview: boolean;
+  resetId: number;
   editing?: boolean;
   onLayout?: (layout: Positions) => void;
 };
@@ -33,40 +35,41 @@ function LockIcon({ locked }: { locked: boolean }) {
   </svg>;
 }
 
-export default function VirtualGamepad({ preferences, mapping, player, editing = false, onLayout }: Props) {
-  const { t } = useTranslation("settings");
+export default function VirtualGamepad({ preferences, keys, preview, editing = false, resetId, onLayout }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [view, setView] = useState(idle);
   const [hold, setHold] = useState(false);
   const contacts = useMemo(() => new GamepadContacts(), []);
-  const keyboard = useMemo(() => new VirtualKeyboard(mapping), [mapping]);
-  const bridge = useRef<ReturnType<typeof connectVirtualKeyboard>>();
   const [dragged, setDragged] = useState<Positions>({});
   const drag = useRef<{ id: number; group: Group; dx: number; dy: number }>();
   const previous = useRef("");
+  const generation = useRef(resetId);
+  generation.current = resetId;
+  const available = useRef<Partial<Record<Action, string>>>();
+  available.current = preview && !Object.keys(keys).length ? undefined : keys;
   const [readout, setReadout] = useState("");
-  const preview = !player;
   const layout = layoutFor(size.width, size.height, {
     ...preferences,
     virtual_gamepad_layout: { ...preferences.virtual_gamepad_layout, ...dragged },
   });
 
   const refresh = useCallback(() => {
-    const current = contacts.snapshot();
+    const current = contacts.snapshot(available.current);
     const signature = JSON.stringify(current.pressures);
     setView(current);
     if (previous.current === signature) return;
     previous.current = signature;
-    const frame = keyboard.update(current.pressures);
-    bridge.current?.write(frame, keyboard.active);
-    if (preview) {
-      const active = Object.entries(frame).filter(([name, value]) => name !== "GamepadIndex" && value);
-      setReadout(active.map(([name, value]) => name.includes("Axis")
-        ? name.replace("LeftThumb", "L ").replace("RightThumb", "R ").replace("Axis", "") + " " + value.toFixed(2)
-        : name).join("  +  "));
+    if (!preview) {
+      post("input", { id: generation.current, pressures: current.pressures });
+    } else {
+      const labels: string[] = Object.keys(current.pressures).filter(key => !key.includes("Axis"));
+      for (const [name, point] of [["L", current.left], ["R", current.right]] as const) {
+        if (point.x || point.y) labels.push(name + "  " + point.x.toFixed(2) + " / " + point.y.toFixed(2));
+      }
+      setReadout(labels.join("  +  "));
     }
-  }, [contacts, keyboard, preview]);
+  }, [contacts, preview]);
 
   const reset = useCallback(() => {
     drag.current = undefined;
@@ -83,12 +86,20 @@ export default function VirtualGamepad({ preferences, mapping, player, editing =
       setSize({ width, height });
       reset();
     });
-    observer.observe(node);
+    if (node) observer.observe(node);
     return () => observer.disconnect();
   }, [reset]);
 
   useEffect(() => {
-    if (player) bridge.current = connectVirtualKeyboard(player);
+    const timer = preview ? undefined : window.setInterval(() => {
+      if (previous.current && previous.current !== "{}") post("heartbeat", generation.current);
+    }, 300);
+    if (!preview) {
+      window.controllerMouseEnded = () => {
+        contacts.releasePointers();
+        refresh();
+      };
+    }
     const onVisibility = () => { if (document.hidden) reset(); };
     const onLostPointer = (e: globalThis.PointerEvent) => {
       if (contacts.has(e.pointerId)) {
@@ -109,21 +120,38 @@ export default function VirtualGamepad({ preferences, mapping, player, editing =
       window.removeEventListener("pointercancel", onLostPointer, true);
       document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener("pointerlockchange", reset);
+      if (!preview) {
+        window.clearInterval(timer);
+        delete window.controllerMouseEnded;
+      }
       contacts.clear();
       previous.current = "";
-      bridge.current?.dispose(keyboard.update({}));
-      bridge.current = undefined;
+      if (!preview) post("input", { id: generation.current, pressures: {} });
     };
-  }, [player, keyboard, reset, refresh, contacts]);
+  }, [preview, reset, refresh, contacts]);
 
-  useEffect(() => { reset(); }, [editing, reset]);
+  useEffect(() => { reset(); }, [editing, reset, resetId]);
+
+  useEffect(() => {
+    if (preview || !root.current) return;
+    const nodes = root.current.querySelectorAll<HTMLElement>(editing ? ".vg-group,.vg-tools" : "[data-pad],.vg-tools");
+    const regions = Array.from(nodes, node => {
+      const r = node.getBoundingClientRect();
+      return [r.left, r.top, r.width, r.height];
+    });
+    post("regions", regions);
+  }, [size, preferences, preview, editing, view.pinned.size, hold, dragged, resetId]);
+
+  const mappedKey = (action: Action) => !available.current || !!available.current[action];
 
   function surface(name: Surface) {
     const isStick = name === "LeftStick" || name === "RightStick";
     const ordinary = !isStick && name !== "DPad";
-    const key = ordinary ? keyboard.keys[name] : undefined;
+    const key = ordinary ? keys[name] : undefined;
     const label = name === "Nexus" ? "Xbox Guide" : name;
-    const mapped = !ordinary || !!key;
+    const mapped = ordinary ? mappedKey(name) : name === "DPad" ? directions.some(mappedKey) :
+      !available.current || Object.keys(available.current).some(key =>
+        key.startsWith(name === "LeftStick" ? "LeftThumb" : "RightThumb") && key.includes("Axis"));
     return {
       "data-pad": name,
       "aria-label": label,
@@ -139,15 +167,19 @@ export default function VirtualGamepad({ preferences, mapping, player, editing =
         contacts.down(e.pointerId, name, coordinates(e, isStick), hold || e.button === 2);
         refresh();
       },
+      onPointerLeave(e: PointerEvent<HTMLElement>) {
+        if (ordinary && contacts.has(e.pointerId) && !e.currentTarget.hasPointerCapture(e.pointerId)) {
+          contacts.up(e.pointerId, true);
+          refresh();
+        }
+      },
       onPointerMove(e: PointerEvent<HTMLElement>) {
         if (editing || !contacts.has(e.pointerId)) return;
         e.preventDefault();
         e.stopPropagation();
-        if (e.pointerType === "mouse" && !(e.buttons & 3)) {
-          contacts.up(e.pointerId, true);
-        } else {
-          contacts.move(e.pointerId, coordinates(e, isStick));
-        }
+        // WebKit can report buttons=0 during a captured AppKit drag.
+        // Handle mouseUp, lost pointer capture and cancellation separately.
+        contacts.move(e.pointerId, coordinates(e, isStick));
         refresh();
       },
       onPointerUp(e: PointerEvent<HTMLElement>) {
@@ -156,7 +188,7 @@ export default function VirtualGamepad({ preferences, mapping, player, editing =
         e.stopPropagation();
         if (!contacts.has(e.pointerId)) return;
         const p = coordinates(e, isStick);
-        contacts.up(e.pointerId, ordinary && (Math.abs(p.x) > 1 || Math.abs(p.y) > 1));
+        contacts.up(e.pointerId, !isStick && outside(name, p));
         refresh();
       },
       onLostPointerCapture(e: PointerEvent<HTMLElement>) {
@@ -168,10 +200,10 @@ export default function VirtualGamepad({ preferences, mapping, player, editing =
   }
 
   function button(name: ButtonName, text: string, icon?: string) {
-    const pressed = !!view.pressures[name] && !!keyboard.keys[name];
+    const pressed = !!view.pressures[name] && mappedKey(name);
     return <button type="button" key={name} {...surface(name)} aria-pressed={pressed}
       className="vg-button" data-held={view.pinned.has(name)}>
-      {icon ? <span className="vg-icon" style={{ maskImage: `url(/images/gamepad/${icon}.svg)` }} /> : text}
+      {icon ? <svg aria-hidden="true" viewBox="0 0 1024 1024" className="vg-icon" fill="currentColor"><path d={__PAD_ICONS__[icon]} /></svg> : text}
       {view.pinned.has(name) && <span className="vg-pin"><LockIcon locked /></span>}
     </button>;
   }
@@ -193,8 +225,8 @@ export default function VirtualGamepad({ preferences, mapping, player, editing =
     rightStick: stick("Right", view.right),
     dpad: <div {...surface("DPad")} role="group" className="vg-dpad">
       {directions.map((name, i) =>
-        <span key={name} data-direction={name} data-active={!!view.pressures[name] && !!keyboard.keys[name]}
-          data-held={view.pinned.has(name)} data-unmapped={!keyboard.keys[name]} style={{ transform: `rotate(${i * 90}deg)` }}>
+        <span key={name} data-direction={name} data-active={!!view.pressures[name] && mappedKey(name)}
+          data-held={view.pinned.has(name)} data-unmapped={!mappedKey(name)} style={{ transform: `rotate(${i * 90}deg)` }}>
           <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M12 5 21 16H3Z" /></svg>
         </span>
       )}
@@ -215,13 +247,13 @@ export default function VirtualGamepad({ preferences, mapping, player, editing =
       },
       onPointerMove(e: PointerEvent<HTMLDivElement>) {
         const d = drag.current;
-        if (d?.id !== e.pointerId) return;
+        if (!d || d.id !== e.pointerId) return;
         const point = layout.relative(group, { x: e.clientX - d.dx, y: e.clientY - d.dy });
         setDragged({ [group]: point });
       },
       onPointerUp(e: PointerEvent<HTMLDivElement>) {
         const d = drag.current;
-        if (d?.id !== e.pointerId) return;
+        if (!d || d.id !== e.pointerId) return;
         const point = layout.relative(group, { x: e.clientX - d.dx, y: e.clientY - d.dy });
         onLayout?.({ ...preferences.virtual_gamepad_layout, [group]: point });
         drag.current = undefined;
@@ -242,6 +274,10 @@ export default function VirtualGamepad({ preferences, mapping, player, editing =
     onClick={e => { e.preventDefault(); e.stopPropagation(); }}
     onDoubleClick={e => { e.preventDefault(); e.stopPropagation(); }}>
     {!editing && <div className="vg-tools">
+      {!preview && <button type="button" tabIndex={-1} data-pad-tool="hide" title={t("hide")}
+        onMouseDown={e => e.preventDefault()} onClick={() => { reset(); post("hide"); }}>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="m3 3 18 18M9 5q7-2 13 7l-3 4M5 7l-3 5q5 8 14 6M10 10a3 3 0 0 0 4 4"/></svg>
+      </button>}
       <button type="button" tabIndex={-1} aria-pressed={hold} onMouseDown={e => e.preventDefault()}
         onClick={() => setHold(v => !v)} title={t("pad_hold_hint")} data-pad-tool="hold">
         <LockIcon locked={hold} />{t("pad_hold")}

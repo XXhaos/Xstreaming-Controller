@@ -36,12 +36,12 @@ function clamp(value: number, low: number, high: number) {
 
 export function normalizePreferences(settings: Partial<Preferences>): Preferences {
   const position = settings.virtual_gamepad_position;
-  const number = (n: number, min: number, max: number, fallback: number) =>
-    Number.isFinite(n) ? clamp(n, min, max) : fallback;
+  const number = (n: number | undefined, min: number, max: number, fallback: number) =>
+    typeof n === "number" && Number.isFinite(n) ? clamp(n, min, max) : fallback;
   const layout: Positions = {};
   for (const group of groups) {
     const point = settings.virtual_gamepad_layout?.[group];
-    if (Number.isFinite(point?.x) && Number.isFinite(point?.y)) {
+    if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) {
       layout[group] = { x: clamp(point.x, 0, 1), y: clamp(point.y, 0, 1) };
     }
   }
