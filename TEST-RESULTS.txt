@@ -1,0 +1,112 @@
+XStreaming Controller 1.0.0 · 2026-12-26
+自动检查摘要。已移除本机路径、临时目录和耗时。这里只包含离线结果。
+
+[npm test]
+✔ Default aliases and a fully remapped keyboard work through the real driver
+✔ Unbound controls, unknown actions, invalid values and special names do not fall back to defaults
+✔ Remapping a held key cannot release a different physical button
+✔ All 15 digital bits and both trigger pressures reach the published player's serializer
+✔ Both analog sticks retain fractional magnitude, invert Y on the wire and recenter
+✔ Quick alternating clicks preserve every down/up edge before polling
+✔ Long mouse holds survive the original input channel's polling loop
+✔ A real keyboard key already held, pressed later, or released during a virtual hold is preserved
+✔ Web kernel combines a mocked physical pad with the keyboard and preserves it on release
+✔ Web co-op leaves player 2 and its original mapping alone
+✔ Loss of a selected physical gamepad slot cannot trap a virtual key
+✔ Native kernel polls the existing snapshot during holds and restores both gates
+✔ Rejected focus, channel closure and disposal clear held input
+✔ No DOM keyboard dispatch or OS key posting in the bridge
+✔ Eight-way D-pad, center dead zone and stick circular limit
+✔ Independent contact ownership, cancellation and leaving a button
+✔ Pin two mouse buttons, drag a stick, toggle a pin and release all
+✔ A joystick remains captured outside the circle then returns to center
+✔ Partially bound pads expose only mapped buttons and axis directions to the UI and transport
+✔ 75,000 deterministic mixed events end neutral without stale keys
+✔ All standard sizes, presets and scales stay inside the window and avoid collisions
+✔ Dragged positions and invalid preference values are bounded
+✔ Attaches only to a connected, compatible original player on a permitted main-frame route
+✔ Blur, modal, text editing, hidden document, pointer lock and closed page all fail neutral
+✔ Live remap, navigation, player replacement and disconnect invalidate the previous object
+✔ A crashed helper cannot leave virtual buttons pressed in the player
+✔ Driver errors during a multi-button change or a release always restore the original fields
+✔ Replacing the keyboard state retires only the old virtual fields
+✔ A broken player API cannot defeat disconnect cleanup
+ℹ tests 29
+ℹ pass 29
+ℹ fail 0
+ℹ skipped 0
+Swift process, route, input and settings assertions passed: 92
+PASS offline anonymous pipe: framing, ordering, large request, session, errors, timeout, child exit and closure
+
+[npm run test:ui]
+PASS Offline build cannot discover or start an installed player
+PASS Preview renders the controls
+PASS Opacity and scale saved after native slider clicks
+PASS Enable / hide switch saved
+PASS Native settings drag persists the face-button group
+PASS Preset persisted through AppKit
+PASS Reset persisted through AppKit
+PASS All 16 controls plus two toolbar buttons are present
+PASS Transparent nonactivating panel
+PASS Unbound controls cannot emit input or acquire a pin
+PASS Mouse down/up A
+PASS Mouse down/up B
+PASS Mouse down/up X
+PASS Mouse down/up Y
+PASS Mouse down/up LeftTrigger
+PASS Mouse down/up RightTrigger
+PASS Mouse down/up LeftShoulder
+PASS Mouse down/up RightShoulder
+PASS Mouse down/up Menu
+PASS Mouse down/up View
+PASS Mouse down/up Nexus
+PASS Mouse down/up LeftThumb
+PASS Mouse down/up RightThumb
+PASS No system key or modifier events during all 13 button clicks
+PASS No foreground or key-window change during mouse input
+PASS D-pad right
+PASS D-pad diagonal
+PASS D-pad neutral
+PASS Left continuous fractional drag and clamp
+PASS Left recentered on mouse up
+PASS Right continuous fractional drag and clamp
+PASS Right recentered on mouse up
+PASS Moving outside a button releases it before mouse up
+PASS 12 rapid mouse clicks
+PASS Secondary clicks pin both triggers and renew the hold
+PASS Release-all toolbar button clears both pins
+PASS Primary mouse can hold two buttons with Hold mode
+PASS Native reset clears Hold mode
+PASS Mouse held, not a single tap
+PASS Lost mouse-up safety net
+PASS WebKit resize 640×360
+PASS WebKit resize 1380×800
+PASS WebKit resize 640×790
+PASS WebKit resize 1920×1080
+PASS Test ends with panel hidden and no player
+Panel / WebKit assertions: 45, failed: 0
+PASS offline Web / console-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
+PASS offline Web / cloud-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
+PASS offline Native / console-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
+PASS offline Native / cloud-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
+
+[npm run test:fullscreen]
+Offline native full-screen check: visible=true inFront=true focusPreserved=true screenBounds=true
+
+[DMG → app → stream.js → xstreaming-player 0.3.4]
+PASS offline Web / console-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
+PASS offline Web / cloud-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
+PASS offline Native / console-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
+PASS offline Native / cloud-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
+
+[Read-only copied release]
+Copied release launch=true unchangedPlayerProcesses=true noTCPListener=true
+PASS copied release closed normally without launching or restarting the player
+
+[Release bundle verification]
+arm64 verified. No system key posting, global monitor, Accessibility, listening socket or QA symbols.
+x86_64 verified. No system key posting, global monitor, Accessibility, listening socket or QA symbols.
+Release bundle verified.
+
+[Clean checkout, npm ci --offline and npm run dmg]
+PASS independent archive rebuild and identical packaged web resources
