@@ -1,0 +1,24 @@
+{
+  "name": "xstreaming-controller",
+  "private": true,
+  "version": "1.0.0",
+  "description": "macOS nonactivating controller for the unmodified XStreaming app",
+  "scripts": {
+    "build:web": "node Scripts/web.cjs",
+    "build": "bash Scripts/build.sh",
+    "dmg": "bash Scripts/dmg.sh",
+    "typecheck": "tsc --noEmit",
+    "test": "node Scripts/test.cjs"
+  },
+  "dependencies": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.24",
+    "@types/react-dom": "18.3.7",
+    "esbuild": "0.25.12",
+    "typescript": "5.9.3",
+    "xstreaming-player": "0.3.4"
+  }
+}
