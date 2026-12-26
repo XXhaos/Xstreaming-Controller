@@ -4,18 +4,21 @@ import ImageIO
 import UniformTypeIdentifiers
 
 @MainActor protocol ImageClipboard {
-    func put(_ png: Data) -> Int?
+    func prepare(_ png: Data) async -> NSPasteboardItem?
+    func put(_ item: NSPasteboardItem, replacing token: Int) -> Int?
     func containsImage(_ token: Int) -> Bool
     var changeCount: Int { get }
 }
 
-/// Encode both public image types before touching the pasteboard. Never read
-/// the user's old clipboard or overwrite a newer copy during the waiting period.
+/// Decode and prepare the item before the last authorization check. Only
+/// metadata (generation and available types) is read from the pasteboard.
 @MainActor final class PasteboardImages: ImageClipboard {
-    private let board: NSPasteboard
-    init(_ board: NSPasteboard) { self.board = board }
+    private let target: NSPasteboard?
+    private var board: NSPasteboard { target ?? .general }
+    init(_ board: NSPasteboard? = nil) { target = board }
     var changeCount: Int { board.changeCount }
-    func put(_ png: Data) -> Int? {
+    private struct ValidImage: Sendable { let tiff: Data? }
+    nonisolated private static func validate(_ png: Data) -> ValidImage? {
         guard png.count <= 39 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(png as CFData, nil), CGImageSourceGetCount(source) == 1,
               CGImageSourceGetType(source) as String? == UTType.png.identifier,
@@ -24,15 +27,31 @@ import UniformTypeIdentifiers
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               (2...8192).contains(width), (2...8192).contains(height), width * height <= 4096 * 2304,
               let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
-              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
-              let tiff = NSBitmapImageRep(cgImage: image).representation(using: .tiff, properties: [:])
-        else { return nil }
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { return nil }
+        let data = NSMutableData()
+        if let destination = CGImageDestinationCreateWithData(data, UTType.tiff.identifier as CFString, 1, nil) {
+            CGImageDestinationAddImage(destination, image, nil)
+            if CGImageDestinationFinalize(destination) { return ValidImage(tiff: data as Data) }
+        }
+        return ValidImage(tiff: nil)
+    }
+    func prepare(_ png: Data) async -> NSPasteboardItem? {
+        // ImageIO decoding and TIFF conversion must not block AppKit, input
+        // processing or stream heartbeats. AppKit pasteboard calls stay local.
+        let work = Task.detached(priority: .userInitiated) { Self.validate(png) }
+        guard let image = await work.value else { return nil }
         let item = NSPasteboardItem()
-        guard item.setData(png, forType: .png), item.setData(tiff, forType: .tiff) else { return nil }
-        board.clearContents()
-        guard board.writeObjects([item]) else { return nil }
-        let token = board.changeCount
-        return containsImage(token) ? token : nil
+        guard item.setData(png, forType: .png) else { return nil }
+        if let tiff = image.tiff { item.setData(tiff, forType: .tiff) }
+        return item
+    }
+    func put(_ item: NSPasteboardItem, replacing token: Int) -> Int? {
+        guard board.changeCount == token else { return nil }
+        let generation = board.clearContents()
+        guard board.changeCount == generation, board.writeObjects([item]) else { return nil }
+        // The type list can lag behind a successful write. Check it during
+        // observation, never clear and repost just to retry a metadata read.
+        return generation
     }
     func containsImage(_ token: Int) -> Bool {
         board.changeCount == token && board.availableType(from: [.png, .tiff]) != nil && board.changeCount == token
@@ -40,7 +59,8 @@ import UniformTypeIdentifiers
 }
 
 enum CaptureOutcome: Equatable {
-    case copied, missing, unknown, switching, unavailable, write, interrupted, clipboardChanged, unconfirmed, busy
+    case copied, missing, unknown, recovery, switching, unavailable, invalidImage, write, interrupted
+    case newerCopy, clipboardChanged, unconfirmed, busy
 }
 
 struct CaptureResult: Equatable {
@@ -52,9 +72,9 @@ struct CaptureResult: Equatable {
     }
 }
 
-/// A single capture transaction owns the input source until cleanup. Only the
-/// verified branch can call the frame provider. The wait is an opportunity for
-/// WeType to observe the clipboard, never a cross-device delivery receipt.
+/// Each shutter request starts its own snapshot immediately. Only the delivery
+/// step is serialized: subsequent shots cannot displace an earlier clipboard
+/// image before WeType has had time to see it. Never persist frame data.
 @MainActor final class CaptureCoordinator {
     typealias Pause = (Int) async -> Void
     private let sources: SourceSwitching
@@ -64,7 +84,17 @@ struct CaptureResult: Equatable {
     private var original: KeyboardSource?
     private var attemptedChange = false
     private var cancelled = false
-    private(set) var busy = false
+    static let capacity = 3
+    private struct Shot {
+        let image: Task<Data?, Never>
+        let available: () -> Bool
+        let completion: (CaptureResult) -> Void
+        var expectedClipboard: Int
+    }
+    private var pending: [Shot] = []
+    private var draining = false
+    var count: Int { pending.count }
+    var busy: Bool { !pending.isEmpty }
 
     init(sources: SourceSwitching, clipboard: ImageClipboard, guardian: RestorationGuard,
          pause: @escaping Pause = { ms in try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }) {
@@ -75,65 +105,139 @@ struct CaptureResult: Equatable {
     }
 
     private var valid: Bool { !cancelled && !Task.isCancelled }
-    private func verified() -> Bool { valid && sources.current()?.isWeType == true }
+    // TIS can temporarily return no record. A real, different source is
+    // authoritative immediately. Never substitute a cached positive read.
+    private func readSource() async -> KeyboardSource? {
+        for delay in [0, 35, 70, 105] {
+            if delay > 0 { await pause(delay) }
+            guard valid else { return nil }
+            if let source = sources.current(), !source.id.isEmpty { return source }
+        }
+        return nil
+    }
 
-    func run(available: () -> Bool, frame: (_ verified: @escaping () -> Bool) async -> Data?) async -> CaptureResult {
-        guard !busy else { return CaptureResult(.busy) }
-        busy = true
-        cancelled = false
-        defer { busy = false; attemptedChange = false; original = nil }
-        guard let saved = sources.current(), !saved.id.isEmpty else { return CaptureResult(.unknown) }
+    @discardableResult
+    func submit(available: @escaping () -> Bool, frame: @escaping () async -> Data?,
+                completion: @escaping (CaptureResult) -> Void) -> Bool {
+        guard count < Self.capacity, !cancelled || !busy else { return false }
+        if !busy { cancelled = false }
+        // Start the media request before touching TIS or waiting on another
+        // clipboard transaction. Only this task may obtain this shot's pixels.
+        let task = Task { @MainActor () -> Data? in
+            guard !Task.isCancelled && available() else { return nil }
+            return await frame()
+        }
+        pending.append(Shot(image: task, available: available, completion: completion,
+                            expectedClipboard: clipboard.changeCount))
+        if !draining {
+            draining = true
+            Task { @MainActor in await self.drain() }
+        }
+        return true
+    }
+
+    private func drain() async {
+        while let shot = pending.first {
+            let result = await deliver(shot)
+            pending.removeFirst()
+            if !result.restored { cancel() }
+            shot.completion(result)
+        }
+        draining = false
+    }
+
+    private func deliver(_ shot: Shot) async -> CaptureResult {
+        defer { attemptedChange = false; original = nil }
+        let data = await shot.image.value
+        guard valid && shot.available() else { return CaptureResult(.interrupted) }
+        guard let data else { return CaptureResult(.unavailable) }
+        guard let item = await clipboard.prepare(data) else { return CaptureResult(.invalidImage) }
+        guard valid && shot.available() else { return CaptureResult(.interrupted) }
+        guard clipboard.changeCount == shot.expectedClipboard else { return CaptureResult(.newerCopy) }
+        guard let saved = await readSource() else { return CaptureResult(valid ? .unknown : .interrupted) }
         original = saved
-        let result = await perform(saved, available: available, frame: frame)
+        let result = await perform(saved, previous: shot.expectedClipboard, available: shot.available, item: item)
         let restored = await restore()
         return CaptureResult(result, restored: restored)
     }
 
-    private func perform(_ saved: KeyboardSource, available: () -> Bool,
-                         frame: (_ verified: @escaping () -> Bool) async -> Data?) async -> CaptureOutcome {
+    private func perform(_ saved: KeyboardSource, previous: Int, available: () -> Bool,
+                         item: NSPasteboardItem) async -> CaptureOutcome {
+        guard valid && available() else { return .interrupted }
         if !saved.isWeType {
             guard saved.selectable else { return .unknown }
             guard let target = sources.weType(), target.isWeType && target.selectable else { return .missing }
-            guard await guardian.prepare(saved.id) else { return .unknown }
-            guard valid, available(), sources.current()?.id == saved.id else {
-                guardian.finish(restored: true)
-                return .interrupted
+            // The helper independently reads TIS. A transient disagreement
+            // must be resolved before either process is allowed to switch.
+            if !(await guardian.prepare(saved.id)) {
+                await pause(90)
+                guard await readSource()?.id == saved.id, valid, available() else { return .interrupted }
+                guard await guardian.prepare(saved.id) else { return .recovery }
             }
-            attemptedChange = true
-            // noErr by itself proves nothing. Only a fresh TIS read can
-            // authorize a capture. Retry up to three times with bounded polls.
-            for attempt in 0..<3 {
-                if verified() { break }
+            // noErr is not proof of activation. Only fresh reads authorize
+            // a write. An observed third source is never a switch target.
+            switchLoop: for _ in 0..<3 {
+                let current = await readSource()
+                if !attemptedChange && (!valid || !available() || current?.id != saved.id) {
+                    guardian.finish(restored: true)
+                    return valid && available() ? .switching : .interrupted
+                }
                 guard valid && available() else { return .interrupted }
+                if current?.isWeType == true { break }
+                guard current?.id == saved.id else { return .switching }
+                attemptedChange = true
                 let accepted = sources.select(target.id)
                 for _ in 0..<(accepted ? 7 : 3) {
                     await pause(80)
                     guard valid && available() else { return .interrupted }
-                    if verified() { break }
+                    if let source = sources.current() {
+                        if source.isWeType { break switchLoop }
+                        if source.id != saved.id { return .switching }
+                    }
                 }
-                if attempt == 2 && !verified() { return .switching }
             }
         }
-        guard valid && available() else { return .interrupted }
-        guard verified() else { return .switching }
-        guard let data = await frame({ [weak self] in self?.verified() == true }) else {
-            return !valid || !available() ? .interrupted : !verified() ? .switching : .unavailable
-        }
-        guard valid && available() else { return .interrupted }
-        guard verified() else { return .switching }
-        guard let token = clipboard.put(data) else { return .write }
 
-        // Keep WeType active for ~3 seconds. Retry transient type-list misses
-        // without reposting image data or replacing a newer user copy.
-        var misses = 0
-        for _ in 0..<12 {
-            await pause(250)
-            guard clipboard.changeCount == token else { return .clipboardChanged }
-            guard verified() else { return .unconfirmed }
-            misses = clipboard.containsImage(token) ? 0 : misses + 1
-            if misses >= 3 { return .unconfirmed }
+        // Never publish a frame before an actual WeType readback. Let a
+        // newly activated input method settle, then check again before writing.
+        if attemptedChange { await pause(100) }
+        let current = await readSource()
+        guard valid && available() else { return .interrupted }
+        guard current?.isWeType == true else { return .switching }
+        guard clipboard.changeCount == previous else { return .newerCopy }
+        guard let token = clipboard.put(item, replacing: previous) else { return .write }
+        // Only advance tickets across our own writes. A different clipboard
+        // generation belongs to the user and cancels any stale queued image.
+        for index in pending.indices where pending[index].expectedClipboard == previous {
+            pending[index].expectedClipboard = token
         }
-        return misses == 0 ? .copied : .unconfirmed
+        return await observe(token)
+    }
+
+    private func observe(_ token: Int) async -> CaptureOutcome {
+        // Count the observation window from the first visible image, not
+        // from an accepted write whose type list may not be ready yet.
+        var visible = clipboard.containsImage(token)
+        for delay in [35, 70, 120, 200, 250] {
+            if visible { break }
+            await pause(delay)
+            guard await readSource()?.isWeType == true else { return .unconfirmed }
+            guard clipboard.changeCount == token else { return .clipboardChanged }
+            visible = clipboard.containsImage(token)
+        }
+        guard clipboard.changeCount == token else { return .clipboardChanged }
+        guard visible else { return .unconfirmed }
+        // A transient metadata miss should not cut the wait short. Recheck
+        // an uncertain final sample, never repost to the general clipboard.
+        for delay in Array(repeating: 250, count: 12) + [60, 120] {
+            if delay != 250 && visible { break }
+            await pause(delay)
+            guard await readSource()?.isWeType == true else { return .unconfirmed }
+            guard clipboard.changeCount == token else { return .clipboardChanged }
+            visible = clipboard.containsImage(token)
+        }
+        guard clipboard.changeCount == token else { return .clipboardChanged }
+        return visible ? .copied : .unconfirmed
     }
 
     private func restore() async -> Bool {
@@ -154,10 +258,13 @@ struct CaptureResult: Equatable {
         return restored
     }
 
-    func cancel() { cancelled = true }
+    func cancel() {
+        cancelled = true
+        for job in pending { job.image.cancel() }
+    }
 
     func shutdown() {
-        cancelled = true
+        cancel()
         guard attemptedChange, let original else { return }
         if sources.current()?.id != original.id { _ = sources.select(original.id) }
         // The child verifies even a late asynchronous TIS change after EOF.

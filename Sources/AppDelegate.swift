@@ -19,10 +19,14 @@ import WebKit
     private var holdTimer: Timer?
     private var lastHold: TimeInterval = 0
     private var confirmation = CloseConfirmation()
-    private var captureInProgress = false
+    private var batchCount = 0
+    private var batchFailure: CaptureResult?
+    private var captureEpoch = 0
+    // Diagnostic only. No image, app state or input-source identifier is kept.
+    private var recentCaptures: [(at: Date, result: CaptureResult)] = []
     private var notice = ""
     private var noticeGeneration = 0
-    private lazy var screenshots = CaptureCoordinator(sources: SystemSources(), clipboard: PasteboardImages(.general),
+    private lazy var screenshots = CaptureCoordinator(sources: SystemSources(), clipboard: PasteboardImages(),
                                                       guardian: InputRestorer())
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
@@ -110,7 +114,7 @@ import WebKit
     private func model() -> JSONObject {
         ["preferences": preferences.json, "phase": info.phase, "keys": info.keys,
          "native": info.native, "resetId": resetId, "lang": lang,
-         "armed": confirmation.armed, "capturing": captureInProgress, "notice": notice]
+         "armed": confirmation.armed, "capturing": screenshots.count, "captureLimit": CaptureCoordinator.capacity, "notice": notice]
     }
 
     private func updatePages() {
@@ -129,6 +133,7 @@ import WebKit
     }
 
     private func suspendPad() {
+        captureEpoch += 1
         confirmation.cancel()
         link?.release()
         lastHold = 0
@@ -172,7 +177,6 @@ import WebKit
             guard let id = data as? Int, id == resetId, panel.isVisible,
                   let link, link.foreground, info.toolsAvailable, !ending else { return }
             if type == "hide" { toggleVisibility(); return }
-            guard !captureInProgress else { return }
             if type == "capture" { capture(link); return }
             if confirmation.click(id, at: now) {
                 clearNotice()
@@ -196,13 +200,13 @@ import WebKit
         status?.button?.toolTip = "XStreaming Controller"
     }
 
-    private func notify(_ message: String) {
+    private func notify(_ message: String, duration: TimeInterval = 5.5) {
         noticeGeneration += 1
         let generation = noticeGeneration
         notice = message
         status.button?.toolTip = message
         updatePages()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5.5) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
             guard let self, self.noticeGeneration == generation, !self.ending else { return }
             self.clearNotice()
             self.updatePages()
@@ -210,41 +214,67 @@ import WebKit
     }
 
     private func capture(_ active: StreamLink) {
+        guard screenshots.count < CaptureCoordinator.capacity else { return }
+        let generation = active.sessionGeneration
+        let epoch = captureEpoch
+        let available = { [weak self, weak active] in
+            guard let self, let active else { return false }
+            return !self.ending && self.link === active && active.sessionGeneration == generation &&
+                self.captureEpoch == epoch && active.foreground && self.info.toolsAvailable && self.panel.isVisible
+        }
+        let accepted = screenshots.submit(available: available, frame: { [weak active] in
+            await active?.copyFrame(generation: generation, available: available)
+        }, completion: { [weak self] result in
+            self?.captureFinished(result)
+        })
+        guard accepted else { return }
         confirmation.cancel()
         clearNotice()
-        captureInProgress = true
-        let generation = active.sessionGeneration
-        notice = local("正在确认微信输入法…", "Checking WeType…")
+        batchCount += 1
         updatePages()
-        Task { @MainActor [weak self, weak active] in
-            guard let self else { return }
-            let outcome = await self.screenshots.run(available: {
-                guard let active else { return false }
-                return !self.ending && self.link === active && active.sessionGeneration == generation &&
-                    active.foreground && self.info.toolsAvailable && self.panel.isVisible
-            }, frame: { verified in
-                guard let active else { return nil }
-                self.notice = self.local("正在截取游戏画面并复制，等待微信输入法读取…", "Copying the game frame and waiting for WeType…")
-                self.padPage.update(self.model())
-                return await active.copyFrame(generation: generation, verified: verified)
-            })
-            self.captureInProgress = false
-            if !self.ending { self.notify(self.message(for: outcome)) }
+    }
+
+    private func captureFinished(_ result: CaptureResult) {
+        guard !ending else { return }
+        recordCapture(result)
+        if result.outcome != .copied || !result.restored {
+            if batchFailure == nil || !result.restored { batchFailure = result }
         }
+        guard !screenshots.busy else { updatePages(); return }
+        defer { batchCount = 0; batchFailure = nil }
+        if let failure = batchFailure {
+            let prefix = batchCount > 1 ? local("部分截屏未完成。", "Some captures did not complete. ") : ""
+            notify(prefix + message(for: failure))
+        } else {
+            let text = batchCount > 1
+                ? local("\(batchCount) 张截屏完成，请在手机端查看。", "\(batchCount) captures finished. Check your phone.")
+                : message(for: result)
+            notify(text, duration: 2.4)
+        }
+    }
+
+    func recordCapture(_ result: CaptureResult) {
+        recentCaptures.insert((Date(), result), at: 0)
+        if recentCaptures.count > 5 { recentCaptures.removeLast() }
     }
 
     private func message(for result: CaptureResult) -> String {
         let text: String
         switch result.outcome {
-        case .copied: text = local("游戏画面已复制到剪贴板，请等待手机端接收。", "Game frame copied. Please wait for it on your phone.")
+        case .copied: text = result.restored
+            ? local("截屏完成，请在手机端查看。", "Capture complete. Check your phone.")
+            : local("截屏处理结束。", "Capture processing ended.")
         case .missing: text = local("请安装并启用微信输入法，已取消截屏。", "Install and enable WeType. Capture cancelled.")
-        case .unknown: text = local("无法确认当前输入法或安全恢复方式，已取消截屏。", "Could not verify the input source or its recovery. Capture cancelled.")
+        case .unknown: text = local("无法确认原输入法，已取消截屏。", "Original input source unavailable. Capture cancelled.")
+        case .recovery: text = local("输入法恢复保护未就绪，已取消截屏。", "Input source recovery unavailable. Capture cancelled.")
         case .switching: text = local("未能确认微信输入法已激活，未复制图片。", "WeType activation could not be verified. No image was copied.")
         case .unavailable: text = local("暂时无法读取游戏画面，请在视频播放时重试。", "No game frame available. Retry while video is playing.")
+        case .invalidImage: text = local("游戏画面数据不完整，未复制图片。", "Incomplete game frame. No image was copied.")
+        case .newerCopy: text = local("截屏期间剪贴板已变化，已保留新内容。", "The clipboard changed. Your newer copy was kept.")
         case .write: text = local("截屏失败，未能将图片写入剪贴板。", "Could not write the image to the clipboard.")
         case .interrupted: text = local("串流状态已变化，截屏已取消。", "The stream changed. Capture cancelled.")
-        case .clipboardChanged: text = local("已复制图片，随后剪贴板被替换，无法确认同步。", "Image copied, then the clipboard changed. Sync is unconfirmed.")
-        case .unconfirmed: text = local("图片已复制，微信输入法的同步状态未知。", "Image copied. WeType sync is unconfirmed.")
+        case .clipboardChanged: text = local("等待期间剪贴板已变化，无法确认同步。", "Clipboard changed during transfer. Sync is unconfirmed.")
+        case .unconfirmed: text = local("无法确认微信输入法同步状态，请在手机端查看。", "WeType sync is unconfirmed. Check your phone.")
         case .busy: text = local("上一张截屏仍在处理中。", "Another capture is still in progress.")
         }
         return result.restored ? text : text + local(" 未能确认原输入法已恢复，请检查输入源。", " Check your input source. Restoration could not be verified.")
@@ -284,7 +314,7 @@ import WebKit
     }
 
     @objc func sleeping() {
-        if captureInProgress { screenshots.shutdown() }
+        if screenshots.busy { screenshots.shutdown() }
         link?.pause()
         suspendPad()
     }
@@ -401,7 +431,7 @@ import WebKit
 
     func applicationWillTerminate(_ notification: Notification) {
         ending = true
-        if captureInProgress { screenshots.shutdown() }
+        if screenshots.busy { screenshots.shutdown() }
         versionCheck?.invalidate()
         holdTimer?.invalidate()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
@@ -447,6 +477,20 @@ import WebKit
         menu.addItem(item(preferences.virtual_gamepad_enabled ? local("隐藏虚拟手柄", "Hide Virtual Gamepad") : local("显示虚拟手柄", "Show Virtual Gamepad"), #selector(toggleVisibility)))
         menu.addItem(item(local("松开全部按键", "Release All Controls"), #selector(releaseAll)))
         menu.addItem(item(local("手柄设置…", "Controller Settings…"), #selector(showSettings)))
+        if !recentCaptures.isEmpty {
+            let history = NSMenu(title: local("最近截屏", "Recent Captures"))
+            history.autoenablesItems = false
+            for entry in recentCaptures {
+                let time = entry.at.formatted(date: .omitted, time: .standard)
+                let title = time + "  " + message(for: entry.result)
+                let row = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                row.toolTip = title
+                history.addItem(row)
+            }
+            let item = NSMenuItem(title: history.title, action: nil, keyEquivalent: "")
+            item.submenu = history
+            menu.addItem(item)
+        }
         menu.addItem(.separator())
         menu.addItem(item(local("退出控制器", "Quit Controller"), #selector(quit)))
     }

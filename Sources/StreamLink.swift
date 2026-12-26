@@ -60,6 +60,7 @@ final class StreamLink {
     private var inFlight = false
     private var timer: Timer?
     private var epoch = 0
+    private var frameSerial = 0
     private var closed = false
     private var failures = 0
     private var misses = 0
@@ -202,7 +203,7 @@ final class StreamLink {
         return CGRect(x: x, y: primary.frame.maxY - y - height, width: width, height: height)
     }
 
-    private func call(_ name: String, session: String, object: String, data: [String: Double]? = nil,
+    private func call(_ name: String, session: String, object: String, data: [String: Double]? = nil, frameID: Int? = nil,
                       reply: @escaping PrivatePipe.Reply = { _ in }) {
         let handler: String
         switch name {
@@ -211,22 +212,24 @@ final class StreamLink {
                 ? "function(){return this.status(false)}" : "function(){return this.status(true)}"
         case "apply": handler = "function(data){return this.apply(data)}"
         case "release": handler = "function(){this.release()}"
-        case "capture": handler = "function(){return this.capture()}"
-        case "nextFramePart": handler = "function(){return this.nextFramePart()}"
-        case "forgetFrame": handler = "function(){this.forgetFrame()}"
+        case "capture": handler = "function(id){return this.capture(id)}"
+        case "nextFramePart": handler = "function(id){return this.nextFramePart(id)}"
+        case "forgetFrame": handler = "function(id){this.forgetFrame(id)}"
         case "disconnect": handler = "function(){return this.disconnect()}"
         case "dispose": handler = "function(){this.dispose()}"
         default: return
         }
         var params: JSONObject = ["objectId": object, "functionDeclaration": handler,
                                   "returnByValue": true, "silent": true]
+        if name == "capture" { params["awaitPromise"] = true }
+        if let frameID { params["arguments"] = [["value": frameID]] }
         if let data { params["arguments"] = [["value": data]] }
         pipe.request(.call, params, session: session, reply: reply)
     }
 
-    @MainActor private func value(_ name: String, _ token: String, _ ref: String) async -> Any? {
+    @MainActor private func value(_ name: String, _ token: String, _ ref: String, _ frameID: Int) async -> Any? {
         await withCheckedContinuation { continuation in
-            call(name, session: token, object: ref) { response in
+            call(name, session: token, object: ref, frameID: frameID) { response in
                 guard case .success(let packet) = response, packet["exceptionDetails"] == nil else {
                     continuation.resume(returning: nil)
                     return
@@ -236,22 +239,27 @@ final class StreamLink {
         }
     }
 
-    @MainActor func copyFrame(generation: Int, verified: () -> Bool) async -> Data? {
-        guard let session, let object, !closed, epoch == generation, info.toolsAvailable, foreground,
-              !Task.isCancelled, verified() else { return nil }
-        defer {
-            if !closed && epoch == generation { call("forgetFrame", session: session, object: object) }
+    @MainActor func copyFrame(generation: Int, available: () -> Bool) async -> Data? {
+        func current() -> Bool {
+            !closed && epoch == generation && info.toolsAvailable && foreground && !Task.isCancelled && available()
         }
-        guard let length = await value("capture", session, object) as? Int,
-              var frame = FrameBuffer(length: length) else { return nil }
+        guard let session, let object, current() else { return nil }
+        frameSerial += 1
+        let id = frameSerial
+        defer {
+            if !closed && epoch == generation { call("forgetFrame", session: session, object: object, frameID: id) }
+        }
+        // The page draws the clicked frame synchronously, before encoding
+        // or any input-source work. Independent IDs isolate overlapping shots.
         let until = now + 7.5
+        guard let length = await value("capture", session, object, id) as? Int,
+              var frame = FrameBuffer(length: length) else { return nil }
         while !frame.complete {
-            guard !closed, epoch == generation, now < until, info.toolsAvailable, foreground,
-                  !Task.isCancelled, verified(),
-                  let chunk = await value("nextFramePart", session, object) as? String,
+            guard current(), now < until,
+                  let chunk = await value("nextFramePart", session, object, id) as? String,
                   frame.append(chunk) else { return nil }
         }
-        return epoch == generation && foreground && verified() ? frame.image : nil
+        return current() ? frame.image : nil
     }
 
     func disconnectAndQuit() {

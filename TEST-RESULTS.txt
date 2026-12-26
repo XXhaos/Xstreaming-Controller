@@ -1,9 +1,9 @@
 XStreaming Controller 1.1.0 · Offline verification
 macOS arm64 / Universal release / target macOS 13
-Manual launch behavior restored from v1.0.0.
+Immediate frame capture, queued WeType handoff, manual launch.
 
-Mapping, passive attachment, session, capture and restoration
--------------------------------------------------------------
+Mapping, passive attachment, capture, restoration and queue
+-----------------------------------------------------------
 ✔ Default aliases and a fully remapped keyboard work through the real driver
 ✔ Unbound controls, unknown actions, invalid values and special names do not fall back to defaults
 ✔ Remapping a held key cannot release a different physical button
@@ -37,24 +37,26 @@ Mapping, passive attachment, session, capture and restoration
 ✔ The stream bridge stays inert on every supported console and cloud library route
 ✔ Disconnect ignores unrelated callbacks, stale players, dialogs and the power-off function
 ✔ Capture requires a single live media track and fails closed on missing, muted or tainted video
-ℹ tests 33
+✔ Shutter freezes each frame synchronously, before deferred PNG conversion, and isolates overlapping captures
+✔ One shutter retries only absent frames and never captures again after a successful draw
+ℹ tests 35
 ℹ suites 0
-ℹ pass 33
+ℹ pass 35
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 2131.236083
 Swift process, route, input and settings assertions passed: 159
 Read-only TIS probe: current ID available=true, enabled WeType mode=true
-PASS capture, restoration and named pasteboard assertions: 100
+PASS capture, restoration and named pasteboard assertions: 188
+PASS offline anonymous pipe: 16 full 512 KiB screenshot replies
 PASS offline anonymous pipe: framing, ordering, large request, session, errors, timeout, child exit and closure
 PASS flow launch only observes the console list, with no attach or script
 PASS flow no library navigation or cloud launch
 PASS flow attach only after manual stream selection
-PASS flow no media request before input-source verification
+PASS flow no media request when the stream is unavailable
 PASS flow large frame transfer and cleanup
-PASS flow mid-transfer source change cancels and discards frame
+PASS flow mid-transfer session change cancels and discards frame
 PASS flow toolbar remains available without mapped input
 PASS flow in-flight status fixture
 PASS flow disconnect happens once before quit
@@ -67,11 +69,14 @@ PASS flow no restart after the user leaves a stream
 PASS flow manually started session attaches
 PASS flow failed disconnect never quits the player
 
-AppKit / WKWebView
-------------------
+Mouse input, toolbar and persistent feedback
+--------------------------------------------
 PASS Offline build cannot discover or start an installed player
 PASS The 1.0.0 launch label is restored
 PASS Menu bar offers a single manual launch entry
+PASS No prior capture history at launch
+PASS Recent Captures menu retains the last five outcomes with the newest first
+PASS Menu distinguishes copy conflict, write and activation failures without interactive commands
 PASS Offline primary-button behavior idle
 PASS Offline primary-button behavior external
 PASS Offline primary-button behavior waiting
@@ -115,7 +120,13 @@ PASS 12 rapid mouse clicks
 PASS Right clicks neither latch nor emit any control
 PASS Toolbar order is eye, capture, close
 PASS Hidden gamepad keeps toolbar and releases all other hit regions
-PASS Capture is available while controls are hidden
+PASS Shutter starts on pointer down while controls are hidden
+PASS Mouse release never duplicates a capture
+PASS Secondary button does not capture
+PASS Sync state stays inside the button with no toast or layout shift
+PASS Another shutter is available during background sync
+PASS Full queue displays its count and leaves close available
+PASS Only the final outcome replaces the persistent sync indicator
 PASS Second eye click restores all 16 controls at the same coordinates
 PASS One click only arms a clearly labeled confirmation
 PASS Confirm target does not shift under the pointer
@@ -130,14 +141,14 @@ PASS WebKit resize 1380×800
 PASS WebKit resize 640×790
 PASS WebKit resize 1920×1080
 PASS Test ends with panel hidden and no player
-Panel / WebKit assertions: 61, failed: 0
+Panel / WebKit assertions: 70, failed: 0
 PASS offline Web / console-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
 PASS offline Web / cloud-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
 PASS offline Native / console-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
 PASS offline Native / cloud-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
 
-Signed DMG / React, HeroUI and generated MediaStream
-----------------------------------------------------
+Final read-only DMG / offline WebKit and HeroUI
+-----------------------------------------------
 PASS No home-page automation script is packaged
 PASS Non-network React fixture home/
 PASS No start, navigation or preference changes on home/
@@ -149,44 +160,44 @@ PASS Production stream bridge discovers the React player
 PASS Copied media dimensions independent of the 960×540 window
 PASS Red and blue video pixels preserved beneath a solid green UI layer
 PASS Frame was discarded after transferring
+PASS All three changing video frames are frozen before the first sync wait ends
+Timing: three changing 320x180 frames frozen in 909 ms including fixture video changes
+PASS Red, blue and yellow captured frames arrive in order, each with a full three-second wait
+PASS Game bridge stays responsive throughout a three-shot queue
 PASS Disconnect can execute only once
 PASS Normal stop callback, never power-off
 PASS Non-network React fixture stream/?idle
-PASS Synthetic MediaStream supplies a decoded frame
-PASS Production stream bridge discovers the React player
-PASS Copied media dimensions independent of the 960×540 window
-PASS Red and blue video pixels preserved beneath a solid green UI layer
-PASS Frame was discarded after transferring
 PASS Native heartbeat keeps the same session ready during the clipboard wait
 PASS Actual active WeType readback, real frame, private pasteboard and 3-second wait, no source change
-PASS Disconnect can execute only once
-PASS Normal stop callback, never power-off
+PASS Non-network React fixture stream/?bar&dense
+PASS Two unavailable video reads recover on the same live bridge
+PASS Full HD video, multi-part PNG and private pasteboard round trip 1
+PASS Full HD shutter draws in the same JS turn, before encoding or WeType
+Timing: draw starts 0.00 ms after fixture bridge invocation
+PASS Full HD video, multi-part PNG and private pasteboard round trip 2
+Timing: draw starts 1.00 ms after fixture bridge invocation
+PASS Full HD video, multi-part PNG and private pasteboard round trip 3
+PASS Large frames preserve WebKit session heartbeats
 PASS Test panel never takes focus
 PASS offline React page integration / HeroUI
 
-Signed DMG / inspection, playback and local install
+Installation, manual launch and binary verification
 ---------------------------------------------------
 arm64 verified. No system key posting, global monitor, Accessibility, listening socket or QA symbols.
 x86_64 verified. No system key posting, global monitor, Accessibility, listening socket or QA symbols.
 Release bundle verified.
-PASS offline Web / console-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
-PASS offline Web / cloud-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
-PASS offline Native / console-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
-PASS offline Native / cloud-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
-PASS offline React page integration / HeroUI
 OK private install staging path
 OK verified controller bundle IDs and versions
-OK confirmed earlier and revised 1.1.0 builds
+OK both builds use manual launch and the controller binary is updated
 OK no player or game will be interrupted
 OK only previous installed controller can close
 OK previous controller quit normally
 OK safe to replace controller only
 OK atomic version swap
-arm64 verified. No system key posting, global monitor, Accessibility, listening socket or QA symbols.
-x86_64 verified. No system key posting, global monitor, Accessibility, listening socket or QA symbols.
-Release bundle verified.
 OK ready to open only the new controller
 OK installed controller launched
 OK one controller alive, official client has not started
 
-Not tested on live Xbox or xCloud sessions in 1.1.0. No real keyboard-source change, general clipboard write, mobile delivery, physical controller or Intel hardware test.
+The timing samples describe generated offline media, not end-to-end mouse latency.
+The named-pasteboard tests do not prove receipt on a phone. No real console or cloud session was started.
+See TEST-REPORT.md for earlier failed aggregate observations, reruns and limitations.

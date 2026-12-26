@@ -1,6 +1,6 @@
 // No screen or window capture. A detached canvas receives one decoded media
 // frame, excluding all Electron UI, the desktop and the companion panel.
-export function copyVideoFrame(holder: HTMLElement): string | undefined {
+export function copyVideoFrame(holder: HTMLElement): Promise<string> | undefined {
   const clips = holder.querySelectorAll("video");
   if (clips.length !== 1) return;
   const video = clips[0];
@@ -16,10 +16,21 @@ export function copyVideoFrame(holder: HTMLElement): string | undefined {
   try {
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) return;
+    // Freeze now. toBlob snapshots these pixels before returning, then the
+    // browser can encode them without holding up the player or the controls.
     ctx.drawImage(video, 0, 0, w, h);
-    const url = canvas.toDataURL("image/png");
-    const prefix = "data:image/png;base64,";
-    if (url.startsWith(prefix) && url.length <= 52 * 1024 * 1024) return url.slice(prefix.length);
+    return new Promise<string>(resolve => {
+      canvas.toBlob(blob => {
+        if (!blob || blob.type !== "image/png" || blob.size > 39 * 1024 * 1024) { resolve(""); return; }
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const url = reader.result;
+          const prefix = "data:image/png;base64,";
+          resolve(typeof url === "string" && url.startsWith(prefix) ? url.slice(prefix.length) : "");
+        };
+        try { reader.readAsDataURL(blob); } catch { resolve(""); }
+      }, "image/png");
+    });
   } finally { canvas.width = canvas.height = 0; }
 }
 

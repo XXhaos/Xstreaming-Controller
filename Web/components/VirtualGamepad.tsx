@@ -13,7 +13,8 @@ type Props = {
   resetId: number;
   editing?: boolean;
   armed?: boolean;
-  capturing?: boolean;
+  capturing?: number;
+  captureLimit?: number;
   notice?: string;
   onLayout?: (layout: Positions) => void;
 };
@@ -30,7 +31,7 @@ function coordinates(e: PointerEvent<HTMLElement>, isStick: boolean): Point {
   };
 }
 
-export default function VirtualGamepad({ preferences, keys, preview, editing = false, resetId, onLayout, armed, capturing, notice }: Props) {
+export default function VirtualGamepad({ preferences, keys, preview, editing = false, resetId, onLayout, armed, capturing = 0, captureLimit = 3, notice }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [view, setView] = useState(idle);
@@ -274,15 +275,21 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
             <><path d="M2 12Q12-3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></>}
         </svg>
       </button>
-      <button type="button" tabIndex={-1} data-pad-tool="capture" disabled={preview || capturing}
+      <button type="button" tabIndex={-1} data-pad-tool="capture" disabled={preview || capturing >= captureLimit}
+        aria-label={t("capture")} aria-busy={capturing > 0} data-pending={capturing}
         title={t(preview ? "live_only" : "capture_hint")} onMouseDown={e => e.preventDefault()}
-        onClick={() => post("capture", generation.current)}>
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+        onPointerDown={e => {
+          if (preview || e.button !== 0 || capturing >= captureLimit) return;
+          e.preventDefault();
+          post("capture", generation.current);
+        }}
+        onClick={e => { if (!preview && e.detail === 0 && capturing < captureLimit) post("capture", generation.current); }}>
+        {capturing > 0 ? <span className="vg-sync" aria-hidden="true"/> : <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
           <path d="M3 6.5h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-12a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/>
-        </svg>
-        {t(capturing ? "copying" : "capture")}
+        </svg>}
+        {capturing > 0 ? <span role="status">{t("copying")}{capturing > 1 ? " " + capturing : ""}</span> : t("capture")}
       </button>
-      <button type="button" tabIndex={-1} data-pad-tool="close" disabled={preview || capturing} data-armed={!!armed}
+      <button type="button" tabIndex={-1} data-pad-tool="close" disabled={preview} data-armed={!!armed}
         title={t(preview ? "live_only" : "close_hint")} onMouseDown={e => e.preventDefault()}
         onClick={() => post("closeStream", generation.current)}>
         {!armed && <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="2" aria-hidden="true">

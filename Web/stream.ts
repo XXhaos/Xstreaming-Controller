@@ -49,12 +49,10 @@ export function openStream() {
   if (!player) return null;
   const channel = player.getChannelProcessor("input");
   let closed = false;
-  let frame = "";
-  let offset = 0;
-  let expiry = 0;
+  const frames = new Map<number, { data: string; offset: number; expiry: number }>();
   let stopping = false;
   let normalStop: (() => void) | undefined;
-  const forgetFrame = () => { frame = ""; offset = 0; expiry = 0; };
+  const forgetFrame = (id: number) => { frames.delete(id); };
   let heartbeat = performance.now();
   const attached = () => {
     try {
@@ -81,7 +79,7 @@ export function openStream() {
     if (closed) return;
     closed = true;
     normalStop = undefined;
-    forgetFrame();
+    frames.clear();
     clearInterval(timer);
     window.removeEventListener("blur", release);
     window.removeEventListener("pagehide", dispose);
@@ -100,7 +98,8 @@ export function openStream() {
   const timer = setInterval(() => {
     if (!attached() || !pad.mappingCurrent() || performance.now() - heartbeat > 1200) dispose();
     else if (!eligible()) release();
-    if (frame && (performance.now() > expiry || !usable())) forgetFrame();
+    if (frames.size && !usable()) frames.clear();
+    for (const [id, frame] of frames) if (performance.now() > frame.expiry) forgetFrame(id);
   }, 120);
   return {
     status(holding = true) {
@@ -126,20 +125,35 @@ export function openStream() {
       if (performance.now() - heartbeat > 1200) { dispose(); return false; }
       return pad.apply(data);
     },
-    capture() {
-      forgetFrame();
-      if (!usable() || performance.now() - heartbeat > 1200) return 0;
+    async capture(id: number) {
+      if (!Number.isSafeInteger(id) || id < 1 || frames.has(id) || frames.size >= 3) return 0;
+      const started = performance.now();
+      const frame = { data: "", offset: 0, expiry: started + 7500 };
+      frames.set(id, frame);
+      const current = () => frames.get(id) === frame && usable() && performance.now() - heartbeat <= 1200;
       try {
-        frame = copyVideoFrame(holder) ?? "";
-        expiry = performance.now() + 7500;
-        return frame.length;
-      } catch { forgetFrame(); return 0; }
+        // A decoded image is locked on the first synchronous draw. Only a
+        // missing video frame can be retried, never an already captured image.
+        for (const delay of [0, 24, 48, 96]) {
+          if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+          if (!current() || performance.now() - started > 350) break;
+          const frozen = copyVideoFrame(holder);
+          if (!frozen) continue;
+          const data = await frozen;
+          if (!current() || !data) break;
+          frame.data = data;
+          return data.length;
+        }
+      } catch { /* A tainted or invalid source is never read another way. */ }
+      if (frames.get(id) === frame) forgetFrame(id);
+      return 0;
     },
-    nextFramePart() {
-      if (!frame || !usable() || performance.now() > expiry) { forgetFrame(); return ""; }
-      const part = frame.slice(offset, offset + 512 * 1024);
-      offset += part.length;
-      if (offset === frame.length) forgetFrame();
+    nextFramePart(id: number) {
+      const frame = frames.get(id);
+      if (!frame || !frame.data || !usable() || performance.now() > frame.expiry) { forgetFrame(id); return ""; }
+      const part = frame.data.slice(frame.offset, frame.offset + 512 * 1024);
+      frame.offset += part.length;
+      if (frame.offset === frame.data.length) forgetFrame(id);
       return part;
     },
     forgetFrame,
@@ -150,7 +164,7 @@ export function openStream() {
       if (!finish) return false;
       stopping = true;
       release();
-      forgetFrame();
+      frames.clear();
       try { finish(); return true; }
       catch { stopping = false; return false; }
     },

@@ -28,6 +28,12 @@ enum PipeTests {
                 let params = packet["params"] as! JSONObject
                 var result: JSONObject = ["name": command]
                 if let value = params["size"] as? String { result["length"] = value.count }
+                if let slice = params["slice"] as? Int {
+                    // Screenshot-sized base64 replies. Include '/' so JSON
+                    // escaping and arbitrary pipe read boundaries are exercised.
+                    result["slice"] = slice
+                    result["part"] = String(repeating: "Q/7a", count: 128 * 1024)
+                }
                 if let session = packet["sessionId"] { result["session"] = session }
                 var bytes = try JSONSerialization.data(withJSONObject: ["id":id,"result":result])
                 bytes.append(0)
@@ -82,6 +88,14 @@ enum PipeTests {
                 largeFrame = value["length"] as? Int == 130000 && value["session"] as? String == "test-session"
             }
         }
+        var parts = Set<Int>()
+        let expected = String(repeating: "Q/7a", count: 128 * 1024)
+        for index in 0..<16 {
+            pipe.request(.open, ["slice": index]) { response in
+                if case let .success(value) = response, value["slice"] as? Int == index,
+                   value["part"] as? String == expected { parts.insert(index) }
+            }
+        }
         pipe.request(.call) { response in
             if case .failure(.malformed) = response { malformed = true }
         }
@@ -95,6 +109,8 @@ enum PipeTests {
         while !exited && Date() < end { RunLoop.current.run(until:Date().addingTimeInterval(0.02)) }
         require(order == ["Target.attachToTarget", "Target.getTargets"], "split, coalesced and reordered replies")
         require(largeFrame, "large request and session routing")
+        require(parts.count == 16, "16 full 512 KiB screenshot replies")
+        print("PASS offline anonymous pipe: 16 full 512 KiB screenshot replies")
         require(malformed, "malformed reply rejected")
         require(timeout, "timeout resolved")
         require(exited && closed, "child exit cancels pending requests")

@@ -36,6 +36,15 @@ struct ReadOnlySources: SourceSwitching {
     func select(_ id: String) -> Bool { fatalError("Test must not select any input source") }
 }
 
+// The dense-frame fixture always runs, regardless of the user's input method.
+struct SimulatedWeType: SourceSwitching {
+    func current() -> KeyboardSource? {
+        KeyboardSource(id: "fixture.pinyin", bundle: "com.tencent.inputmethod.wetype", selectable: true)
+    }
+    func weType() -> KeyboardSource? { nil }
+    func select(_ id: String) -> Bool { fatalError("Fixture cannot switch system input") }
+}
+
 @MainActor final class ReadOnlyGuard: RestorationGuard {
     func prepare(_ id: String) async -> Bool { false }
     func finish(restored: Bool) {}
@@ -45,6 +54,126 @@ struct ReadOnlySources: SourceSwitching {
     static func check(_ good: Bool, _ name: String) {
         if !good { print("FAIL", name); exit(1) }
         print("PASS", name)
+    }
+    static func snapshot(_ view: WKWebView, id: Int) async throws -> Int {
+        try await withCheckedThrowingContinuation { continuation in
+            view.callAsyncJavaScript("""
+                shutter.started = performance.now();
+                const image = fixtureLink.capture(id);
+                shutter.immediate = shutter.draws;
+                return await image;
+                """, arguments: ["id": id], in: nil, in: .page) { result in
+                switch result {
+                case .success(let value): continuation.resume(returning: value as? Int ?? 0)
+                case .failure(let error): continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    static func frozenImage(_ view: WKWebView, id: Int) async -> Data? {
+        guard let size = try? await snapshot(view, id: id), var buffer = FrameBuffer(length: size) else { return nil }
+        while !buffer.complete {
+            guard let part = try? await view.evaluateJavaScript("fixtureLink.nextFramePart(\(id))") as? String,
+                  buffer.append(part) else { return nil }
+        }
+        return buffer.image
+    }
+
+    static func captureImage(_ view: WKWebView, _ capture: CaptureCoordinator, id: Int) async -> CaptureResult {
+        await withCheckedContinuation { continuation in
+            let accepted = capture.submit(available: { true }, frame: { await frozenImage(view, id: id) },
+                                          completion: { continuation.resume(returning: $0) })
+            if !accepted { continuation.resume(returning: CaptureResult(.busy)) }
+        }
+    }
+
+    static func burst(_ view: WKWebView) async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let capture = CaptureCoordinator(sources: SimulatedWeType(), clipboard: PasteboardImages(board),
+                                         guardian: ReadOnlyGuard())
+        let heartbeat = Task { @MainActor in
+            while !Task.isCancelled {
+                guard (try? await view.evaluateJavaScript("fixtureLink.status(false)?.ready === true")) as? Bool == true
+                    else { return false }
+                try? await Task.sleep(nanoseconds: 120_000_000)
+            }
+            return true
+        }
+        defer { heartbeat.cancel() }
+        var received = [Int]()
+        var frozen = 0
+        let start = ProcessInfo.processInfo.systemUptime
+        for index in 0...2 {
+            _ = try await view.evaluateJavaScript("mark(\(index)); true")
+            var reached = false
+            for _ in 0..<50 {
+                if (try? await view.evaluateJavaScript("markerReady()")) as? Bool == true { reached = true; break }
+                try await Task.sleep(nanoseconds: 15_000_000)
+            }
+            guard reached else { check(false, "Synthetic video changed to the requested color"); return }
+            let accepted = capture.submit(available: { true }, frame: {
+                let image = await frozenImage(view, id: 10 + index)
+                frozen += 1
+                return image
+            }, completion: { result in
+                guard result == CaptureResult(.copied), let png = board.data(forType: .png),
+                      let sample = NSBitmapImageRep(data: png)?.colorAt(x: 50, y: 80)?.usingColorSpace(.deviceRGB) else {
+                    received.append(-1); return
+                }
+                received.append(sample.blueComponent > 0.7 ? 1 : sample.greenComponent > 0.6 ? 2 : 0)
+            })
+            guard accepted else { check(false, "Burst accepted"); return }
+            for _ in 0..<100 where frozen == index { try await Task.sleep(nanoseconds: 5_000_000) }
+        }
+        check(frozen == 3 && capture.count == 3 && received.isEmpty,
+              "All three changing video frames are frozen before the first sync wait ends")
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        print("Timing: three changing 320x180 frames frozen in", Int(elapsed * 1000), "ms including fixture video changes")
+        for _ in 0..<660 where received.count < 3 { try await Task.sleep(nanoseconds: 25_000_000) }
+        check(received == [0, 1, 2] && !capture.busy && ProcessInfo.processInfo.systemUptime - start >= 8.9,
+              "Red, blue and yellow captured frames arrive in order, each with a full three-second wait")
+        heartbeat.cancel()
+        check(await heartbeat.value, "Game bridge stays responsive throughout a three-shot queue")
+    }
+
+    static func denseFrames(_ view: WKWebView) async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let capture = CaptureCoordinator(sources: SimulatedWeType(), clipboard: PasteboardImages(board),
+                                         guardian: ReadOnlyGuard())
+        let heartbeat = Task { @MainActor in
+            while !Task.isCancelled {
+                guard (try? await view.evaluateJavaScript("fixtureLink.status(false)?.ready === true")) as? Bool == true
+                    else { return false }
+                try? await Task.sleep(nanoseconds: 120_000_000)
+            }
+            return true
+        }
+        defer { heartbeat.cancel() }
+        for trial in 0..<3 {
+            if trial == 0 { _ = try await view.evaluateJavaScript("gap(); true") }
+            let previous = board.changeCount
+            let result = await captureImage(view, capture, id: trial + 1)
+            let immediate = try await view.evaluateJavaScript("shutter.immediate === shutter.draws") as? Bool
+            let delay = (try await view.evaluateJavaScript("shutter.delay")) as? Double ?? -1
+            if trial == 0 {
+                check(immediate == false && delay >= 24, "Two unavailable video reads recover on the same live bridge")
+            } else {
+                check(immediate == true, "Full HD shutter draws in the same JS turn, before encoding or WeType")
+                print("Timing: draw starts", String(format: "%.2f", delay), "ms after fixture bridge invocation")
+            }
+            let png = board.data(forType: .png) ?? Data()
+            let image = NSBitmapImageRep(data: png)
+            let marker = image?.colorAt(x: 40, y: 40)?.usingColorSpace(.deviceRGB)
+            check(result == CaptureResult(.copied) && previous != board.changeCount && png.count > 3 * 1024 * 1024 &&
+                  image?.pixelsWide == 1920 && image?.pixelsHigh == 1080 && (marker?.redComponent ?? 0) > 0.7 &&
+                  (marker?.greenComponent ?? 1) < 0.3 && board.availableType(from: [.tiff]) == .tiff,
+                  "Full HD video, multi-part PNG and private pasteboard round trip \(trial + 1)")
+        }
+        heartbeat.cancel()
+        check(await heartbeat.value, "Large frames preserve WebKit session heartbeats")
     }
     static func main() async throws {
         _ = NSApplication.shared
@@ -65,7 +194,7 @@ struct ReadOnlySources: SourceSwitching {
         window.alphaValue = 0.001
         window.orderFrontRegardless()
         defer { window.orderOut(nil) }
-        for path in ["home/", "xcloud/", "stream/?bar", "stream/?idle"] {
+        for path in ["home/", "xcloud/", "stream/?bar", "stream/?idle", "stream/?bar&dense"] {
             let target = "app://./zh/" + path
             view.load(URLRequest(url: URL(string: target)!))
             var ready = false
@@ -93,8 +222,13 @@ struct ReadOnlySources: SourceSwitching {
             check(videoReady, "Synthetic MediaStream supplies a decoded frame")
             let connected = try await view.evaluateJavaScript("window.fixtureLink = " + stream + "; !!window.fixtureLink?.status(false).ready")
             check(connected as? Bool == true, "Production stream bridge discovers the React player")
-            let length = try await view.evaluateJavaScript("fixtureLink.capture()") as? Int ?? 0
-            let encoded = try await view.evaluateJavaScript("fixtureLink.nextFramePart()") as? String ?? ""
+            if path.contains("dense") {
+                try await denseFrames(view)
+                _ = try await view.evaluateJavaScript("fixtureLink.dispose(); true")
+                continue
+            }
+            let length = try await snapshot(view, id: 1)
+            let encoded = try await view.evaluateJavaScript("fixtureLink.nextFramePart(1)") as? String ?? ""
             let data = Data(base64Encoded: encoded) ?? Data()
             let pixels = NSBitmapImageRep(data: data)
             check(length > 0 && encoded.utf8.count == length && pixels?.pixelsWide == 320 && pixels?.pixelsHigh == 180,
@@ -104,8 +238,9 @@ struct ReadOnlySources: SourceSwitching {
             check((left?.redComponent ?? 0) > 0.7 && (right?.blueComponent ?? 0) > 0.7 &&
                   (left?.greenComponent ?? 1) < 0.3 && (right?.greenComponent ?? 1) < 0.3,
                   "Red and blue video pixels preserved beneath a solid green UI layer")
-            let drained = try await view.evaluateJavaScript("fixtureLink.nextFramePart() === ''")
+            let drained = try await view.evaluateJavaScript("fixtureLink.nextFramePart(1) === ''")
             check(drained as? Bool == true, "Frame was discarded after transferring")
+            if path.contains("bar") { try await burst(view) }
             if path.contains("idle"), ReadOnlySources().current()?.isWeType == true {
                 let board = NSPasteboard.withUniqueName()
                 defer { board.releaseGlobally() }
@@ -123,15 +258,7 @@ struct ReadOnlySources: SourceSwitching {
                     return ticks
                 }
                 let start = ProcessInfo.processInfo.systemUptime
-                let result = await capture.run(available: { true }) { verified in
-                    guard verified(), let size = try? await view.evaluateJavaScript("fixtureLink.capture()") as? Int,
-                          var buffer = FrameBuffer(length: size) else { return nil }
-                    while !buffer.complete {
-                        guard verified(), let part = try? await view.evaluateJavaScript("fixtureLink.nextFramePart()") as? String,
-                              buffer.append(part) else { return nil }
-                    }
-                    return buffer.image
-                }
+                let result = await captureImage(view, capture, id: 2)
                 heartbeat.cancel()
                 let ticks = await heartbeat.value
                 check(ticks >= 12, "Native heartbeat keeps the same session ready during the clipboard wait")

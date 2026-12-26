@@ -11,7 +11,8 @@ export type Model = {
   native: boolean;
   notice?: string;
   armed?: boolean;
-  capturing?: boolean;
+  capturing?: number;
+  captureLimit?: number;
   lang: "zh" | "en";
 };
 
@@ -41,8 +42,8 @@ const labels = {
   show_hint: ["点击上方眼睛显示手柄", "Click the eye to show the controls"],
   live_only: ["串流时可用", "Available while streaming"],
   capture: ["截屏", "Capture"],
-  copying: ["处理中", "Working"],
-  capture_hint: ["切换到微信输入法，将纯游戏画面复制到剪贴板，再恢复原输入法", "Copy the game frame using WeType, then restore the previous input source"],
+  copying: ["同步中", "Syncing"],
+  capture_hint: ["按下即截取游戏画面，后台通过微信输入法处理", "Capture now and process with WeType in the background"],
   close: ["关闭", "Close"],
   close_hint: ["3 秒内点击两次，断开串流并退出 XStreaming", "Click twice within 3 seconds to disconnect and quit XStreaming"],
   confirm: ["确认关闭", "Confirm"],

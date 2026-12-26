@@ -114,6 +114,19 @@ final class SurfaceQA {
         ensure(launchMenu.items.first?.title == "打开 XStreaming" &&
                launchMenu.items.first?.action == #selector(ControllerApp.launch),
                "Menu bar offers a single manual launch entry")
+        ensure(launchMenu.items.allSatisfy { $0.submenu == nil }, "No prior capture history at launch")
+        for outcome in [CaptureOutcome.missing, .unavailable, .switching, .write, .newerCopy, .copied] {
+            app.recordCapture(CaptureResult(outcome))
+        }
+        app.menuNeedsUpdate(launchMenu)
+        let recent = launchMenu.items.first { $0.title == "最近截屏" }?.submenu?.items ?? []
+        ensure(recent.count == 5 && recent.first?.title.contains("请在手机端查看") == true &&
+               recent.last?.title.contains("无法读取游戏画面") == true,
+               "Recent Captures menu retains the last five outcomes with the newest first")
+        ensure(recent.allSatisfy { $0.action == nil && $0.keyEquivalent.isEmpty } &&
+               recent[1].title.contains("保留新内容") && recent[2].title.contains("写入剪贴板") &&
+               recent[3].title.contains("微信输入法已激活"),
+               "Menu distinguishes copy conflict, write and activation failures without interactive commands")
         let previousCallback = settings.message
         var requested: [String] = []
         settings.message = { action, _ in requested.append(action) }
@@ -336,8 +349,45 @@ final class SurfaceQA {
         await tap("hide")
         boxes = await readLayout(pad.view)
         ensure(boxes.count == 3 && regions == 1 && boxes["hide"] == visibleBoxes["hide"], "Hidden gamepad keeps toolbar and releases all other hit regions")
+        let startShots = tools.count
+        mouse(.leftMouseDown, "capture"); await advance(60)
+        ensure(tools.count == startShots + 1 && tools.last == "capture" && latest.isEmpty,
+               "Shutter starts on pointer down while controls are hidden")
+        mouse(.leftMouseUp, "capture"); await advance()
+        ensure(tools.count == startShots + 1, "Mouse release never duplicates a capture")
+        await tap("capture", secondary: true)
+        ensure(tools.count == startShots + 1, "Secondary button does not capture")
+        panelModel["capturing"] = 1
+        pad.update(panelModel); await advance()
+        let activeShot = (try? await pad.view.evaluateJavaScript("""
+            document.querySelector('[data-pad-tool=capture]').textContent === '同步中' &&
+            !!document.querySelector('.vg-sync') && !document.querySelector('.vg-toast') &&
+            !document.querySelector('[data-pad-tool=close]').disabled &&
+            !document.querySelector('[data-pad-tool=capture]').disabled
+        """)) as? Bool
+        let syncingLayout = await readLayout(pad.view)
+        ensure(activeShot == true && syncingLayout["capture"] == visibleBoxes["capture"],
+               "Sync state stays inside the button with no toast or layout shift")
         await tap("capture")
-        ensure(tools.last == "capture" && latest.isEmpty, "Capture is available while controls are hidden")
+        ensure(tools.count == startShots + 2, "Another shutter is available during background sync")
+        panelModel["capturing"] = 3
+        pad.update(panelModel); await advance()
+        let full = (try? await pad.view.evaluateJavaScript("""
+            document.querySelector('[data-pad-tool=capture]').textContent === '同步中 3' &&
+            document.querySelector('[data-pad-tool=capture]').disabled &&
+            !document.querySelector('[data-pad-tool=close]').disabled
+        """)) as? Bool
+        ensure(full == true, "Full queue displays its count and leaves close available")
+        panelModel["capturing"] = 0
+        panelModel["notice"] = "截屏完成，请在手机端查看。"
+        pad.update(panelModel); await advance()
+        let completed = (try? await pad.view.evaluateJavaScript("""
+            !document.querySelector('.vg-sync') && document.querySelector('[data-pad-tool=capture]').textContent === '截屏' &&
+            document.querySelectorAll('.vg-toast').length === 1 && document.querySelector('.vg-toast').textContent === '截屏完成，请在手机端查看。'
+        """)) as? Bool
+        ensure(completed == true, "Only the final outcome replaces the persistent sync indicator")
+        panelModel["notice"] = ""
+        pad.update(panelModel); await advance()
         await tap("hide")
         boxes = await readLayout(pad.view)
         ensure(boxes.count == 19 && regions == 17 && boxes["hide"] == visibleBoxes["hide"], "Second eye click restores all 16 controls at the same coordinates")

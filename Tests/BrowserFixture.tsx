@@ -43,10 +43,35 @@ flushSync(() => root.render(home ? <Home/> : <MockPlayer bar={location.search.in
 Object.assign(window, { counters });
 if (!home) {
   const canvas = document.createElement("canvas");
-  canvas.width = 320;
-  canvas.height = 180;
+  const dense = location.search.includes("dense");
+  canvas.width = dense ? 1920 : 320;
+  canvas.height = dense ? 1080 : 180;
   const ctx = canvas.getContext("2d")!;
+  if (dense) {
+    // A repeatable high-entropy frame needs many real PNG transport parts.
+    const pixels = ctx.createImageData(canvas.width, canvas.height);
+    let state = 1337;
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      state ^= state << 13; state ^= state >>> 17; state ^= state << 5;
+      pixels.data[i] = state & 255;
+      pixels.data[i + 1] = (state >>> 8) & 255;
+      pixels.data[i + 2] = (state >>> 16) & 255;
+      pixels.data[i + 3] = 255;
+    }
+    ctx.putImageData(pixels, 0, 0);
+  }
+  let marker = -1;
   const draw = () => {
+    if (marker >= 0) {
+      ctx.fillStyle = ["#ee1122", "#1155ee", "#f0ce12"][marker];
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+    if (dense) {
+      ctx.fillStyle = "#ee1122";
+      ctx.fillRect(0, 0, 100, 100);
+      return;
+    }
     ctx.fillStyle = "#ee1122";
     ctx.fillRect(0,0,160,180);
     ctx.fillStyle = "#2211ee";
@@ -55,7 +80,38 @@ if (!home) {
   draw();
   const video = document.querySelector("video")!;
   video.muted = true;
-  video.srcObject = canvas.captureStream(15);
+  const track = canvas.captureStream(15);
+  const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+  let drawCount = 0;
+  Object.assign(window, { shutter: { draws: 0, delay: 0, started: 0 } });
+  CanvasRenderingContext2D.prototype.drawImage = function(this: CanvasRenderingContext2D, ...args: any[]) {
+    if (args[0] === video) {
+      const shutter = (window as any).shutter;
+      shutter.draws = ++drawCount;
+      shutter.delay = performance.now() - shutter.started;
+    }
+    return (drawImage as any).apply(this, args);
+  } as typeof drawImage;
+  video.srcObject = track;
+  Object.assign(window, {
+    mark(index: number) { marker = index; draw(); },
+    markerReady() {
+      const probe = document.createElement("canvas").getContext("2d")!;
+      drawImage.call(probe, video, 0, 0, 1, 1);
+      const [r, g, b] = probe.getImageData(0, 0, 1, 1).data;
+      return [r > 170 && g < 80, b > 170 && r < 80, r > 170 && g > 160][marker];
+    },
+    gap() {
+      // Simulate two unavailable media observations without relying on a
+      // particular platform decoder's buffering and timer scheduling.
+      let misses = 2;
+      Object.defineProperty(video, "readyState", { configurable: true, get() {
+        if (misses-- > 0) return 1;
+        Reflect.deleteProperty(video, "readyState");
+        return video.readyState;
+      } });
+    },
+  });
   void video.play();
   setInterval(draw, 60);
 }

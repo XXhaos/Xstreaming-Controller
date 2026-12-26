@@ -9,6 +9,7 @@ private final class TestSources: SourceSwitching {
     var source: KeyboardSource? = english
     var workerFixture = false
     var enabled = true
+    var missedReads = 0
     var switchDelay = 0
     var restoreDelay = 0
     var reads = 0
@@ -21,6 +22,7 @@ private final class TestSources: SourceSwitching {
     var seenCurrent = false
     var events = [String]()
     func current() -> KeyboardSource? {
+        if missedReads > 0 { missedReads -= 1; return nil }
         if workerFixture && events.count == 1 { source = weTypeMode }
         if let pending {
             if reads > 0 { reads -= 1 }
@@ -56,7 +58,12 @@ private final class TestSources: SourceSwitching {
     var started: [String] = []
     var results: [Bool] = []
     var allowed = true
-    func prepare(_ id: String) async -> Bool { started.append(id); return allowed }
+    var transientFailure = false
+    func prepare(_ id: String) async -> Bool {
+        started.append(id)
+        if transientFailure { transientFailure = false; return false }
+        return allowed
+    }
     func finish(restored: Bool) { results.append(restored) }
 }
 
@@ -67,10 +74,22 @@ private final class TestSources: SourceSwitching {
     var error = false
     var verified = true
     var onWrite: (() -> Void)?
-    func put(_ png: Data) -> Int? {
+    var posted: [UInt8] = []
+    var invalidImage = false
+    var onPrepare: (() -> Void)?
+    func prepare(_ png: Data) -> NSPasteboardItem? {
+        onPrepare?()
+        guard !invalidImage else { return nil }
+        let item = NSPasteboardItem()
+        item.setData(png, forType: .png)
+        return item
+    }
+    func put(_ item: NSPasteboardItem, replacing token: Int) -> Int? {
+        guard changeCount == token else { return nil }
         writes += 1
         onWrite?()
         if error { return nil }
+        if let byte = item.data(forType: .png)?.first { posted.append(byte) }
         changeCount += 1
         return changeCount
     }
@@ -86,7 +105,6 @@ private final class TestSources: SourceSwitching {
     let board = FakeBoard()
     var frames = 0
     var copiedWhileActive = false
-    var verifiedAtCapture = false
     var available = true
     var output: Data? = Data([42])
     var duringFrame: (() -> Void)?
@@ -102,12 +120,14 @@ private final class TestSources: SourceSwitching {
             self.copiedWhileActive = self.sources.source?.isWeType == true
             self.sources.events.append("paste")
         }
-        return await capture.run(available: { self.available }) { verified in
-            self.frames += 1
-            self.verifiedAtCapture = self.sources.seenCurrent && verified()
-            self.sources.events.append("capture")
-            self.duringFrame?()
-            return self.output
+        return await withCheckedContinuation { continuation in
+            let accepted = capture.submit(available: { self.available }, frame: {
+                self.frames += 1
+                self.sources.events.append("capture")
+                self.duringFrame?()
+                return self.output
+            }, completion: { continuation.resume(returning: $0) })
+            if !accepted { continuation.resume(returning: CaptureResult(.busy)) }
         }
     }
 }
@@ -128,6 +148,7 @@ private final class TestSources: SourceSwitching {
             exit(code == 0 && mock.selections == [english.id] ? 17 : code)
         }
         signal(SIGPIPE, SIG_IGN)
+        alarm(45) // A queue regression should fail, never hang the test suite.
         for clean in [true, false] {
             let guardian = InputRestorer()
             check(await guardian.prepare(english.id), "child handshakes using two private pipes")
@@ -153,13 +174,13 @@ private final class TestSources: SourceSwitching {
             let result = await f.run()
             check(result == CaptureResult(.copied), "success")
             check(f.guardian.started == [english.id] && f.guardian.results == [true], "recovery is armed before switching and disarmed after verification")
-            check(f.verifiedAtCapture && f.copiedWhileActive, "activation must be observed at capture and paste")
+            check(f.sources.seenCurrent && f.copiedWhileActive, "activation must be observed before paste")
             check(f.frames == 1 && f.board.writes == 1, "only one capture and one image write")
             check(f.sources.selections == [weType.id, english.id] && f.sources.source == english, "exact original ID restored")
             check(f.intervals.filter { $0 == 250 }.count == 12, "three-second observation period")
             let phases = f.sources.events.filter { !$0.hasPrefix("read.") }
-            check(phases == ["find", "select." + weType.id, "capture", "paste", "select." + english.id], "strict transaction order")
-            check(f.sources.events.first == "read." + english.id, "record original first")
+            check(phases == ["capture", "find", "select." + weType.id, "paste", "select." + english.id], "strict transaction order")
+            check(f.sources.events.prefix(2).elementsEqual(["capture","read." + english.id]), "frame is fixed before any input source operation")
         }
         do {
             let f = Fixture()
@@ -178,13 +199,13 @@ private final class TestSources: SourceSwitching {
             case "missing": f.sources.enabled = false; expected = .missing
             case "no-current": f.sources.source = nil
             case "not-selectable": f.sources.source = KeyboardSource(id: "no-restore", bundle: "fixture", selectable: false)
-            case "guard": f.guardian.allowed = false
+            case "guard": f.guardian.allowed = false; expected = .recovery
             case "denied": f.sources.denied = true; expected = .switching
             case "false-success": f.sources.blocked = 10; expected = .switching
             default: f.available = false; expected = .interrupted
             }
             check(await f.run() == CaptureResult(expected), mode + " fails safely")
-            check(f.frames == 0 && f.board.writes == 0, mode + " no unauthorized capture")
+            check(f.frames == (mode == "inactive" ? 0 : 1) && f.board.writes == 0, mode + " no unauthorized write")
             if expected == .switching { check(f.sources.selections.count == 3, "bounded retries") }
             else { check(f.sources.selections.isEmpty, "no source change on preflight failure") }
         }
@@ -192,8 +213,63 @@ private final class TestSources: SourceSwitching {
             let f = Fixture()
             f.sources.blocked = 1
             f.sources.refused = 1
-            check(await f.run() == CaptureResult(.copied) && f.verifiedAtCapture, "transient failures recover only after a positive read")
+            check(await f.run() == CaptureResult(.copied) && f.copiedWhileActive, "transient failures recover only after a positive read")
             check(f.sources.selections == [weType.id, weType.id, weType.id, english.id], "switch retry count")
+        }
+        // Single-read failures observed in the earlier transaction. A missing
+        // value can recover; an actual different source is never a match.
+        for mode in ["first", "watcher", "before-write", "observation", "last-types", "slow-types"] {
+            let f = Fixture()
+            switch mode {
+            case "first": f.sources.missedReads = 2
+            case "watcher": f.guardian.transientFailure = true
+            case "before-write": f.board.onPrepare = { [unowned f] in f.sources.missedReads = 1 }
+            case "observation": f.onPause = { [unowned f] ms in
+                if ms == 250 && f.intervals.filter({ $0 == 250 }).count == 6 { f.sources.missedReads = 1 }
+            }
+            case "last-types": f.onPause = { [unowned f] ms in
+                if ms == 250 && f.intervals.filter({ $0 == 250 }).count == 12 { f.board.invalid = 2 }
+            }
+            default: f.board.invalid = 5
+            }
+            check(await f.run() == CaptureResult(.copied), mode + " recovers")
+            check(f.frames == 1 && f.board.writes == 1 && f.copiedWhileActive, mode + " single verified write")
+            check(f.sources.selections == [weType.id, english.id] && f.intervals.filter { $0 == 250 }.count == (mode == "slow-types" ? 13 : 12),
+                  mode + " exact restoration after full wait")
+            if mode == "watcher" { check(f.guardian.started == [english.id, english.id], "retry the guard once") }
+        }
+        for mode in ["new-copy", "new-copy-during-encode", "invalid-image", "nil-at-commit",
+                     "switched-at-commit", "blur-at-commit", "copy-at-commit", "cancel-at-commit"] {
+            let f = Fixture()
+            var expected: CaptureOutcome = .interrupted
+            switch mode {
+            case "new-copy": f.duringFrame = { [unowned f] in f.board.changeCount += 1 }; expected = .newerCopy
+            case "new-copy-during-encode":
+                f.board.onPrepare = { [unowned f] in f.board.changeCount += 1 }; expected = .newerCopy
+            case "invalid-image": f.board.invalidImage = true; expected = .invalidImage
+            case "nil-at-commit":
+                f.onPause = { [unowned f] ms in if ms == 100 { f.sources.missedReads = 4 } }; expected = .switching
+            case "switched-at-commit":
+                f.onPause = { [unowned f] ms in if ms == 100 { f.sources.source = other } }; expected = .switching
+            case "copy-at-commit":
+                f.onPause = { [unowned f] ms in if ms == 100 { f.board.changeCount += 1 } }; expected = .newerCopy
+            case "cancel-at-commit":
+                f.onPause = { [unowned f] ms in if ms == 100 { f.capture.cancel() } }
+            default: f.board.onPrepare = { [unowned f] in f.available = false }
+            }
+            check(await f.run() == CaptureResult(expected), mode + " reports the stopping point")
+            check(f.frames == 1 && f.board.writes == 0 && f.sources.source == english,
+                  mode + " prevents re-capture and paste, restores original")
+        }
+        do {
+            let f = Fixture()
+            f.sources.source = weType
+            f.onPause = { [unowned f] ms in
+                if ms == 250 && f.intervals.filter({ $0 == 250 }).count == 12 { f.board.verified = false }
+                if ms == 60 { f.board.changeCount += 1 }
+            }
+            check(await f.run() == CaptureResult(.clipboardChanged) && f.board.writes == 1,
+                  "new copy during final metadata retries is preserved")
         }
         for mode in ["video", "paste", "focus", "cancel", "source", "clipboard", "miss", "transient", "interrupted", "restoration", "quit"] {
             let f = Fixture()
@@ -203,7 +279,7 @@ private final class TestSources: SourceSwitching {
             case "paste": f.board.error = true; expected = .write
             case "focus": f.duringFrame = { [unowned f] in f.available = false }; expected = .interrupted
             case "cancel": f.duringFrame = { [unowned f] in f.capture.cancel() }; expected = .interrupted
-            case "source": f.duringFrame = { [unowned f] in f.sources.source = other }; expected = .switching
+            case "source": f.onPause = { [unowned f] ms in if ms == 100 { f.sources.source = other } }; expected = .switching
             case "clipboard": f.onPause = { [unowned f] ms in if ms == 250 { f.board.changeCount += 1 } }; expected = .clipboardChanged
             case "miss": f.board.verified = false; expected = .unconfirmed
             case "transient": f.board.invalid = 2
@@ -219,15 +295,76 @@ private final class TestSources: SourceSwitching {
             if ["focus", "cancel", "video", "source", "quit"].contains(mode) { check(f.board.writes == 0, mode + " no paste") }
             check(!f.capture.busy, mode + " clears busy state")
         }
+        for conflict in [false, true] {
+            let f = Fixture()
+            var shots: [Int] = []
+            var results: [CaptureResult] = []
+            var releases: CheckedContinuation<Void, Never>?
+            for number in 1...4 {
+                let accepted = f.capture.submit(available: { true }, frame: {
+                    shots.append(number)
+                    if number == 1 { await withCheckedContinuation { releases = $0 } }
+                    return Data([UInt8(number)])
+                }, completion: { results.append($0) })
+                check(accepted == (number <= 3), "bounded three-shot queue")
+            }
+            while shots.count < 3 { await Task.yield() }
+            check(shots.sorted() == [1, 2, 3] && f.board.writes == 0 && f.sources.selections.isEmpty,
+                  "all shutters run immediately even if the first image is not encoded yet")
+            check(f.capture.count == 3, "pending count includes encoding, queued and active shots")
+            if conflict {
+                f.onPause = { [unowned f] ms in if ms == 250 { f.board.changeCount += 1 } }
+            }
+            releases?.resume()
+            while results.count < 3 { await Task.yield() }
+            let expected: [CaptureOutcome] = conflict ? [.clipboardChanged, .newerCopy, .newerCopy] : [.copied, .copied, .copied]
+            check(results.map { $0.outcome } == expected && f.board.posted == (conflict ? [1] : [1, 2, 3]),
+                  "independent frames are delivered in order and never overwrite a user copy")
+            check(results.allSatisfy { $0.restored } && !f.capture.busy && f.sources.source == english,
+                  "burst completed and original input mode restored")
+            if !conflict { check(f.intervals.filter { $0 == 250 }.count == 36, "each queued frame has a full observation window") }
+        }
         do {
             let f = Fixture()
-            f.sources.source = weType
-            let primary = await f.capture.run(available: { true }) { _ in
-                let second = await f.run()
-                check(second.outcome == .busy && f.frames == 0, "no overlapping transaction")
-                return Data([1])
+            var results = [CaptureResult]()
+            var captured: [Int] = []
+            var second = false
+            f.onPause = { [unowned f] ms in
+                if ms == 250 && !second {
+                    second = true
+                    check(f.capture.submit(available: { true }, frame: {
+                        captured.append(f.board.writes)
+                        return Data([8])
+                    }, completion: { results.append($0) }), "shot accepted during sync wait")
+                }
             }
-            check(primary == CaptureResult(.copied) && f.board.writes == 1, "only first transaction writes")
+            f.capture.submit(available: { true }, frame: { Data([7]) }, completion: { results.append($0) })
+            while results.count < 2 { await Task.yield() }
+            check(captured == [1] && f.board.posted == [7, 8] && results.allSatisfy { $0 == CaptureResult(.copied) },
+                  "a shot taken while syncing starts immediately and keeps its own pixels")
+        }
+        for mode in ["unrestored", "shutdown", "session-ended"] {
+            let f = Fixture()
+            var results: [CaptureResult] = []
+            f.sources.preventRestore = mode == "unrestored"
+            f.onPause = { [unowned f] ms in
+                if ms == 250 {
+                    if mode == "shutdown" { f.capture.shutdown() }
+                    if mode == "session-ended" { f.available = false }
+                }
+            }
+            for number in 0...2 {
+                f.capture.submit(available: { f.available }, frame: { Data([UInt8(number)]) },
+                                 completion: { results.append($0) })
+            }
+            while results.count < 3 { await Task.yield() }
+            check(results.dropFirst().allSatisfy { $0.outcome == .interrupted } && f.board.writes == 1,
+                  mode + " invalidates remaining queued images")
+            check(!f.capture.busy && f.guardian.started.count == 1,
+                  mode + " cannot start another input-source transaction")
+            if mode == "unrestored" {
+                check(!results[0].restored && f.guardian.results == [false], "restore failure remains visible")
+            } else { check(f.sources.source == english, mode + " restores the specific input source") }
         }
         do {
             let s = TestSources()
@@ -239,22 +376,22 @@ private final class TestSources: SourceSwitching {
             s.selections.removeAll()
             check(InputRestorer.recover(english, with: s, wait: {}) && s.selections.isEmpty, "no recovery on clean completion")
         }
-        try clipboard()
+        try await clipboard()
         print("PASS capture, restoration and named pasteboard assertions: \(checks)")
     }
 
-    static func clipboard() throws {
+    static func clipboard() async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let service = PasteboardImages(board)
         let old = board.changeCount
-        check(service.put(Data([1, 2, 3])) == nil && board.changeCount == old, "invalid image cannot clear board")
+        check(await service.prepare(Data([1, 2, 3])) == nil && board.changeCount == old, "invalid image cannot clear board")
         let pixels = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 18, bitsPerSample: 8,
                                       samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
                                       bytesPerRow: 0, bitsPerPixel: 0)!
         pixels.setColor(NSColor(deviceRed: 0.1, green: 0.9, blue: 0.3, alpha: 1), atX: 17, y: 9)
         let png = pixels.representation(using: .png, properties: [:])!
-        guard let token = service.put(png) else { fatalError("named board write") }
+        guard let item = await service.prepare(png), let token = service.put(item, replacing: old) else { fatalError("named board write") }
         check(service.containsImage(token) && board.data(forType: .png) == png, "PNG bytes preserved exactly")
         check(board.data(forType: .tiff)?.isEmpty == false, "TIFF representation")
         let image = NSBitmapImageRep(data: board.data(forType: .png)!)
@@ -262,5 +399,19 @@ private final class TestSources: SourceSwitching {
               "actual pixel roundtrip")
         board.clearContents()
         check(!service.containsImage(token), "user replacement detected")
+        let newer = NSPasteboardItem()
+        newer.setString("offline-test", forType: .string)
+        check(board.writeObjects([newer]), "independent copy on private pasteboard")
+        let changed = board.changeCount
+        check(service.put(item, replacing: token) == nil && board.changeCount == changed &&
+              board.string(forType: .string) == "offline-test", "stale transaction cannot replace a newer copy")
+        for _ in 0..<24 {
+            let generation = board.changeCount
+            guard let next = await service.prepare(png), let posted = service.put(next, replacing: generation) else {
+                fatalError("repeated private board posting")
+            }
+            check(service.containsImage(posted) && board.data(forType: .png) == png,
+                  "repeated real writes retain the generation and PNG data")
+        }
     }
 }

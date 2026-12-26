@@ -60,7 +60,7 @@ function Controller() {
   }
 
   const pad = <VirtualGamepad preferences={p} keys={keys} preview={!overlay} editing={editing} resetId={model.resetId + clearCount}
-    armed={model.armed} capturing={model.capturing} notice={model.notice}
+    armed={model.armed} capturing={model.capturing} captureLimit={model.captureLimit} notice={model.notice}
     onLayout={layout => update({ virtual_gamepad_layout: layout })} />;
   if (overlay) return pad;
   const isAttached = ["stopping", "waiting", "ready", "paused", "locked", "connecting", "unsupported", "unmapped"].includes(phase);
@@ -129,7 +129,7 @@ function Controller() {
       </div>
     </section>
     {unbound.length > 0 && <div className="notice">{choose("以下控件未在原版键盘映射中绑定", "Unbound in XStreaming’s keyboard mapping")} · {unbound.join(", ")}</div>}
-    <footer>{choose("眼睛按钮可随时收起或显示手柄。截屏会临时启用微信输入法并复制游戏画面。3 秒内点两次「关闭」可退出串流和原版应用。", "The eye toggles controls. Capture copies the video frame using WeType. Click Close twice within 3 seconds to disconnect and quit XStreaming.")}</footer>
+    <footer>{choose("眼睛可收起或显示手柄。按下截屏即取画面，「同步中」时可继续玩。3 秒内点两次「关闭」可退出串流和原版应用。", "The eye toggles controls. Capture freezes the frame while you keep playing. Click Close twice in 3 seconds to disconnect and quit XStreaming.")}</footer>
   </main>;
 }
 

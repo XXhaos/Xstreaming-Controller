@@ -528,7 +528,7 @@ test("Disconnect ignores unrelated callbacks, stale players, dialogs and the pow
     assert.deepEqual(seen,["safe"]);
   } finally { b.dispose() }
 });
-test("Capture requires a single live media track and fails closed on missing, muted or tainted video",()=>{
+test("Capture requires a single live media track and fails closed on missing, muted or tainted video",async()=>{
   const s=streamPage(),b=openStream();let draws=0;
   const OldStream=globalThis.MediaStream;
   globalThis.MediaStream=class {
@@ -536,15 +536,68 @@ test("Capture requires a single live media track and fails closed on missing, mu
   };
   const source=new MediaStream();
   const video={isConnected:true,readyState:3,ended:false,error:null,srcObject:source,videoWidth:1920,videoHeight:1080};
-  s.doc.createElement=()=>({getContext:()=>({drawImage:()=>draws++}),toDataURL:()=>{throw Error("Tainted")}});
+  s.doc.createElement=()=>({getContext:()=>({drawImage:()=>draws++}),toBlob:()=>{throw Error("Tainted")}});
   try {
     for(const videos of [[],[video,video],[{...video,ended:true}],[{...video,readyState:1}],
         [{...video,videoWidth:99999}],[{...video,srcObject:null}],[{...video,isConnected:false}]]) {
-      s.holder.querySelectorAll=()=>videos;assert.equal(b.capture(),0);
+      s.holder.querySelectorAll=()=>videos;b.status();assert.equal(await b.capture(1),0);
     }
-    s.holder.querySelectorAll=()=>[video];source.track.muted=true;assert.equal(b.capture(),0);
-    source.track.muted=false;s.focus(false);assert.equal(b.capture(),0);
-    assert.equal(draws,0);s.focus(true);assert.equal(b.capture(),0);assert.equal(draws,1);
-    assert.equal(b.nextFramePart(),"");assert.equal(b.status().ready,true);
+    b.status();s.holder.querySelectorAll=()=>[video];source.track.muted=true;assert.equal(await b.capture(1),0);
+    source.track.muted=false;s.focus(false);assert.equal(await b.capture(1),0);
+    assert.equal(draws,0);s.focus(true);assert.equal(await b.capture(1),0);assert.equal(draws,1);
+    assert.equal(b.nextFramePart(1),"");assert.equal(b.status().ready,true);
   } finally { b.dispose();globalThis.MediaStream=OldStream; }
+});
+
+test("Shutter freezes each frame synchronously, before deferred PNG conversion, and isolates overlapping captures",async()=>{
+  const s=streamPage(), b=openStream();
+  const original=[globalThis.MediaStream,globalThis.FileReader];
+  let page=0, draws=0;
+  const encoders=[];
+  globalThis.MediaStream=class {active=true; getVideoTracks(){return [{readyState:"live",muted:false}]}};
+  globalThis.FileReader=class {
+    readAsDataURL(blob) {this.result="data:image/png;base64,"+blob.bytes; this.onloadend();}
+  };
+  const video={isConnected:true,readyState:3,srcObject:new MediaStream(),videoWidth:1280,videoHeight:720};
+  s.holder.querySelectorAll=()=>[video];
+  s.doc.createElement=()=>{
+    let snapshot;
+    return {
+      getContext:()=>({drawImage:()=>{snapshot=++page;draws++;}}),
+      toBlob:cb=>encoders.push(()=>cb({type:"image/png",size:3,bytes:String(snapshot).repeat(4)})),
+    };
+  };
+  try {
+    const first=b.capture(1), second=b.capture(2), third=b.capture(3);
+    assert.equal(draws,3,"draw happens without awaiting encoding, input source or previous requests");
+    assert.equal(await b.capture(4),0);
+    assert.equal(await b.capture(3),0);
+    assert.equal(draws,3);
+    encoders[2]();encoders[0]();encoders[1]();
+    assert.deepEqual(await Promise.all([first,second,third]),[4,4,4]);
+    assert.equal(b.nextFramePart(2),"2222");assert.equal(b.nextFramePart(1),"1111");
+    assert.equal(b.nextFramePart(3),"3333");assert.equal(b.nextFramePart(1),"");
+    const late=b.capture(5);
+    b.forgetFrame(5);encoders[3]();
+    assert.equal(await late,0);assert.equal(b.nextFramePart(5),"");
+    const lost=b.capture(6);
+    s.focus(false);encoders[4]();assert.equal(await lost,0);
+    assert.equal(b.nextFramePart(6),"");
+  } finally { b.dispose();[globalThis.MediaStream,globalThis.FileReader]=original; }
+});
+test("One shutter retries only absent frames and never captures again after a successful draw",async()=>{
+  const s=streamPage(),b=openStream();
+  const original=[globalThis.MediaStream,globalThis.FileReader];
+  globalThis.MediaStream=class {active=true;getVideoTracks(){return [{readyState:"live",muted:false}]}};
+  globalThis.FileReader=class {readAsDataURL(){this.result="data:image/png;base64,QQ==";this.onloadend();}};
+  const video={isConnected:true,readyState:3,srcObject:new MediaStream(),videoWidth:1280,videoHeight:720};
+  let calls=0,draws=0;
+  s.holder.querySelectorAll=()=>++calls<3?[]:[video];
+  s.doc.createElement=()=>({getContext:()=>({drawImage:()=>draws++}),toBlob:cb=>cb({size:1,type:"image/png"})});
+  try {
+    assert.equal(await b.capture(1),4);
+    assert.equal(calls,3); assert.equal(draws,1); assert.equal(b.nextFramePart(1),"QQ==");
+    calls=0; const stopped=b.capture(2); b.forgetFrame(2);
+    assert.equal(await stopped,0); assert.equal(calls,1); assert.equal(draws,1);
+  } finally { b.dispose();[globalThis.MediaStream,globalThis.FileReader]=original; }
 });

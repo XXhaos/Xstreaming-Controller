@@ -27,6 +27,7 @@ final class PrivatePipe {
     let application: FakePlayer?
     var route = "home"
     var scans = 0, attachments = 0, scripts = 0, exits = 0, captures = 0, forget = 0, chunkReads = 0
+    var seenIDs = Set<Int>()
     var acceptsClose = true
     var controls = true
     var playback = true
@@ -65,17 +66,20 @@ final class PrivatePipe {
                 if !playback { answer(NSNull()); return }
                 answer(["ready":controls, "usable":true, "keys":controls ? ["A":"virtual"] : [:],
                         "x":0.0, "y":0.0, "width":1024.0, "height":640.0] as JSONObject)
-            } else if command.contains("this.capture()") {
+            } else if command.contains("this.capture(id)") {
+                guard params["awaitPromise"] as? Bool == true,
+                      let id = (params["arguments"] as? [JSONObject])?.first?["value"] as? Int,
+                      id > 0, seenIDs.insert(id).inserted else { fatalError("missing isolated frame ID") }
                 captures += 1
                 remaining = bytes.base64EncodedData()
                 answer(remaining.count)
-            } else if command.contains("this.nextFramePart()") {
+            } else if command.contains("this.nextFramePart(id)") {
                 chunkReads += 1
                 let part = remaining.prefix(FrameBuffer.part)
                 let content = String(decoding: part, as: UTF8.self)
                 remaining.removeFirst(part.count)
                 answer(content)
-            } else if command.contains("this.forgetFrame()") {
+            } else if command.contains("this.forgetFrame(id)") {
                 forget += 1; remaining.removeAll(); answer(true)
             } else if command.contains("this.disconnect()") {
                 exits += 1
@@ -122,13 +126,13 @@ final class PrivatePipe {
         require(await wait(3) { link.info.ready } && pipe.attachments == 1 && pipe.scripts == 1, "attach only after manual stream selection")
         pipe.bytes = Data(repeating: 252, count: 3_000_001)
         let epoch = link.sessionGeneration
-        let denied = await link.copyFrame(generation: epoch, verified: { false })
-        require(denied == nil && pipe.captures == 0, "no media request before input-source verification")
-        let image = await link.copyFrame(generation: epoch, verified: { true })
+        let denied = await link.copyFrame(generation: epoch, available: { false })
+        require(denied == nil && pipe.captures == 0, "no media request when the stream is unavailable")
+        let image = await link.copyFrame(generation: epoch, available: { true })
         require(image == pipe.bytes && pipe.chunkReads > 5 && pipe.remaining.isEmpty && pipe.forget == 1, "large frame transfer and cleanup")
         let stopAt = pipe.chunkReads + 1
         let partial = await link.copyFrame(generation: epoch) { pipe.chunkReads < stopAt }
-        require(partial == nil && pipe.remaining.isEmpty && pipe.forget == 2, "mid-transfer source change cancels and discards frame")
+        require(partial == nil && pipe.remaining.isEmpty && pipe.forget == 2, "mid-transfer session change cancels and discards frame")
         pipe.controls = false
         require(await wait(1) { link.info.toolsAvailable && !link.info.ready }, "toolbar remains available without mapped input")
         pipe.holdStatus = true
@@ -138,7 +142,7 @@ final class PrivatePipe {
         pipe.deferred?(.failure(.timedOut))
         require(pipe.exits == 1 && pipe.application?.exits == 0, "disconnect happens once before quit")
         require(await wait(4) { pipe.application?.exits == 1 } && pipe.attachments == 1 && pipe.scripts == 1, "exit follows stable return to home, no reconnection")
-        let stale = await link.copyFrame(generation: epoch, verified: { true })
+        let stale = await link.copyFrame(generation: epoch, available: { true })
         require(stale == nil && pipe.captures == 2, "old session cannot capture after disconnect")
         link.close()
         require(pipe.closed, "flush and close simulation")
