@@ -12,9 +12,15 @@ buildSync({
 run(process.execPath, ["--test", "--test-reporter=spec", "build/gamepad.test.cjs"]);
 if (process.platform === "darwin") {
   run("xcrun", ["swiftc", "-swift-version", "5", "Sources/Preferences.swift", "Sources/PrivatePipe.swift",
-      "Sources/StreamLink.swift", "Tests/CoreTests.swift", "-o", "build/core-tests"]);
+      "Sources/StreamLink.swift", "Sources/StreamActions.swift", "Sources/FrameBuffer.swift", "Tests/CoreTests.swift", "-o", "build/core-tests"]);
   run("build/core-tests", []);
+  run("xcrun", ["swiftc", "-swift-version", "5", "Sources/InputSources.swift", "Sources/Capture.swift",
+      "Tests/CaptureTests.swift", "-o", "build/capture-tests"]);
+  run("build/capture-tests", []);
   run("xcrun", ["swiftc", "-swift-version", "5", "Sources/PrivatePipe.swift",
       "Tests/PipeTests.swift", "-o", "build/pipe-tests"]);
   run("build/pipe-tests", []);
+  run("xcrun", ["swiftc", "-swift-version", "5", "Sources/StreamActions.swift", "Sources/FrameBuffer.swift", "Sources/StreamLink.swift",
+      "Tests/FlowTests.swift", "-o", "build/flow-tests"]);
+  run("build/flow-tests", []);
 } else console.log("Skipped AppKit-only checks. Run on macOS for full verification.");

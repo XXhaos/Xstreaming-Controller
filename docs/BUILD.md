@@ -10,6 +10,8 @@
 npm ci
 npm run typecheck
 npm test
+npm run test:ui
+npm run test:pages
 ```
 
 锁文件固定依赖。开发测试使用 `xstreaming-player@0.3.4` 的键盘驱动、手柄驱动和输入序列化代码。正式包在运行时使用已安装的原版播放器。
@@ -18,11 +20,14 @@ npm test
 
 | 命令 | 验证内容 |
 | --- | --- |
-| `npm test` | 映射、连续轴、快速点击、释放、合并实体输入的模拟用例、协议数据、Swift 路由与偏好、双进程匿名管道。管道测试只启动测试程序自身。 |
+| `npm test` | 映射、连续轴、快速点击、释放、合并实体输入的模拟用例、协议数据、Swift 路由与偏好、双进程匿名管道。管道测试只启动测试程序自身。另测启动意图、退出保护、模拟输入源、恢复子进程和命名剪贴板。 |
 | `npm run test:ui` | 在独立 AppKit 和 WebKit 测试窗口内点按、拖动、调整布局和验证焦点。测试版无法查找或启动原版。面板输出的数值样本交给播放器离线回放。 |
+| `npm run test:pages` | 在离线 WebKit 中加载 React 测试页面和生成的视频。确认原版操作栏显示与隐藏时均可请求普通断开，并对比遮罩下的像素。只读检测到当前已使用微信输入法时，额外以独立剪贴板走完等待流程。 |
 | `npm run test:fullscreen` | 使用两个本地进程和临时全屏窗口，验证悬浮窗层级、边界和焦点。 |
 
 界面和全屏测试需要可用的图形桌面。它们会短暂显示窗口，不会发起主机或云端串流。顺序执行构建与界面测试，避免同时写入同一输出目录。
+
+可选地把环境变量 `XSC_WIDGET_MODULES` 指向已安装 HeroUI Button 和 React 的本地 node_modules，界面集成测试将用真实 HeroUI 按钮。若设置 `XSC_TEST_ASSETS` 为已签名应用的 Contents/Resources 目录，可直接测试打包后的脚本。两项仅供测试脚本使用，成品不读取这些参数。自动化测试不会切换真实输入源或写入通用剪贴板。
 
 ## 生成安装包
 
@@ -37,7 +42,7 @@ bash Scripts/verify.sh
 
 ## 避免重复的应用图标
 
-图形测试可能留下 `build/XStreaming Controller QA.app`，打包会留下 `dist/XStreaming Controller.app`。这些文件均不纳入版本控制，macOS 仍可能把它们列入搜索。测试结束后退出测试程序，保留一份安装在「应用程序」中的正式版即可。可从 Finder 将本项目里的多余构建副本移到废纸篓，保留所需的 DMG。不要移除原版 XStreaming。
+图形测试退出时自动注销并清理生成的 QA 应用。打包会留下 `dist/XStreaming Controller.app`。这些文件均不纳入版本控制，macOS 仍可能把它们列入搜索。如需长期安装，保留一份安装在「应用程序」中的正式版即可。可从 Finder 将本项目里的多余构建副本移到废纸篓，保留所需的 DMG。不要移除原版 XStreaming。
 
 ## 发布核对
 

@@ -10,6 +10,7 @@ import { connectVirtualKeyboard } from "../Web/lib/playerBridge";
 import { GamepadContacts } from "../Web/lib/gamepadContacts";
 import { dpadDirections, normalizedStick, layoutFor, gamepadDefaults, normalizePreferences, groups, groupSizes } from "../Web/lib/gamepadLayout";
 import { openStream } from "../Web/stream";
+import { startConsole } from "../Web/home";
 
 // Test fixtures only. The shipped bridge has no default keyboard keys.
 const defaults = {
@@ -252,7 +253,8 @@ test("Rejected focus, channel closure and disposal clear held input",()=>{
   }
 });
 test("No DOM keyboard dispatch or OS key posting in the bridge",()=>{
-  const source=["Web/stream.ts","Web/lib/playerBridge.ts","Web/lib/virtualKeyboard.ts",
+  const source=["Web/stream.ts","Web/home.ts","Web/lib/streamTools.ts","Sources/Capture.swift",
+    "Sources/InputSources.swift","Sources/StreamActions.swift","Web/lib/playerBridge.ts","Web/lib/virtualKeyboard.ts",
     "Web/components/VirtualGamepad.tsx","Sources/PrivatePipe.swift","Sources/StreamLink.swift",
     "Sources/AppDelegate.swift","Sources/Windows.swift"].map(p=>readFileSync(p,"utf8")).join("\n");
   assert.doesNotMatch(source,/dispatchEvent\s*\(|new\s+KeyboardEvent|Input\.dispatch|CGEvent|NSEvent\.addGlobal|RegisterEventHotKey|AXUIElement|osascript|NSAppleScript|--remote-debugging-port|\.postToPid|\/dev\/uinput/);
@@ -274,43 +276,42 @@ test("Eight-way D-pad, center dead zone and stick circular limit",()=>{
 });
 test("Independent contact ownership, cancellation and leaving a button",()=>{
   const c=new GamepadContacts();
-  c.down(1,"A",zero,false);c.down(2,"A",zero,false);c.down(3,"LeftShoulder",zero,false);
+  c.down(1,"A",zero);c.down(2,"A",zero);c.down(3,"LeftShoulder",zero);
   c.up(1);assert.deepEqual(c.snapshot().pressures,{A:1,LeftShoulder:1});
   c.move(2,{x:0.85,y:0.85});assert.deepEqual(c.snapshot().pressures,{LeftShoulder:1});
-  c.move(2,zero);c.up(2);c.up(3,true);assert.deepEqual(c.snapshot().pressures,{});
-  c.down(1,"DPad",{x:0.7,y:-0.5},true);
+  c.move(2,zero);c.up(2);c.up(3);assert.deepEqual(c.snapshot().pressures,{});
+  c.down(1,"DPad",{x:0.7,y:-0.5});
   assert.deepEqual(c.snapshot().pressures,{DPadRight:1,DPadUp:1});
   c.move(1,{x:0.3,y:0.8});assert.deepEqual(c.snapshot().pressures,{DPadDown:1});
   c.move(1,{x:1.4,y:0.2});c.up(1);assert.deepEqual(c.snapshot().pressures,{});
-  c.down(5,"Y",zero,true);c.up(5,true);assert.deepEqual(c.snapshot().pressures,{});
+  c.down(5,"Y",zero);c.up(5);assert.deepEqual(c.snapshot().pressures,{});
 });
-test("Pin two mouse buttons, drag a stick, toggle a pin and release all",()=>{
+test("Simultaneous real contacts work and nothing stays active after release",()=>{
   const c=new GamepadContacts();
-  for(const name of ["A","RightTrigger"]) { c.down(1,name,zero,true);c.up(1); }
-  c.down(1,"LeftStick",zero,false);c.move(1,{x:0.65,y:0.45});
+  c.down(1,"A",zero);c.down(2,"RightTrigger",zero);
+  c.down(3,"LeftStick",zero);c.move(3,{x:0.65,y:0.45});
   const s=c.snapshot();
-  assert.equal(s.pinned.size,2);assert.equal(s.pressures.A,1);assert.equal(s.pressures.RightTrigger,1);
+  assert.equal(s.pressures.A,1);assert.equal(s.pressures.RightTrigger,1);
   assert.ok(s.pressures.LeftThumbXAxisMinus>0.5);assert.ok(s.pressures.LeftThumbYAxisMinus>0.3);
-  c.releasePointers();assert.deepEqual(c.snapshot().left,zero);assert.equal(c.snapshot().pinned.size,2);
-  c.down(1,"A",zero,true);c.up(1);assert.deepEqual(c.snapshot().pressures,{RightTrigger:1});
-  c.clear();assert.deepEqual(c.snapshot().pressures,{});
+  c.up(3);assert.deepEqual(c.snapshot().left,zero);
+  c.up(1);assert.deepEqual(c.snapshot().pressures,{RightTrigger:1});
+  c.up(2);assert.deepEqual(c.snapshot().pressures,{});
 });
 test("A joystick remains captured outside the circle then returns to center",()=>{
   const c=new GamepadContacts();
-  c.down(1,"LeftStick",zero,false);c.down(2,"RightStick",zero,false);
-  c.down(3,"RightStick",{x:1,y:0},false);assert.equal(c.has(3),false);
+  c.down(1,"LeftStick",zero);c.down(2,"RightStick",zero);
+  c.down(3,"RightStick",{x:1,y:0});assert.equal(c.has(3),false);
   c.move(1,{x:-4,y:0});c.move(2,{x:0,y:5});
   assert.deepEqual(c.snapshot().pressures,{LeftThumbXAxisPlus:1,RightThumbYAxisMinus:1});
   c.up(1);assert.deepEqual(c.snapshot().pressures,{RightThumbYAxisMinus:1});
-  c.up(2,true);assert.deepEqual(c.snapshot().right,zero);assert.deepEqual(c.snapshot().pressures,{});
+  c.up(2);assert.deepEqual(c.snapshot().right,zero);assert.deepEqual(c.snapshot().pressures,{});
 });
 test("Partially bound pads expose only mapped buttons and axis directions to the UI and transport",()=>{
   const c=new GamepadContacts();
-  c.down(1,"DPad",{x:0.7,y:-0.7},true);c.up(1);
-  c.down(2,"LeftStick",{x:0.3,y:-0.65},false);
-  c.down(3,"RightStick",{x:-0.73,y:-0.25},false);
+  c.down(1,"DPad",{x:0.7,y:-0.7});
+  c.down(2,"LeftStick",{x:0.3,y:-0.65});
+  c.down(3,"RightStick",{x:-0.73,y:-0.25});
   const r=c.snapshot({DPadRight:"fixture-right",LeftThumbYAxisPlus:"fixture-up"});
-  assert.deepEqual([...r.pinned],["DPadRight"]);
   assert.deepEqual(Object.keys(r.pressures),["DPadRight","LeftThumbYAxisPlus"]);
   assert.equal(r.left.x,0);assert.ok(r.left.y<0);assert.deepEqual(r.right,zero);
   assert.deepEqual(c.snapshot({}).pressures,{});
@@ -323,9 +324,9 @@ test("75,000 deterministic mixed events end neutral without stale keys",()=>{
   const surfaces=["A","B","X","Y","LeftStick","RightStick","DPad","LeftTrigger","RightShoulder","Nexus"];
   for(let i=0;i<75000;i++) {
     const id=Math.floor(random()*5),op=random(),p={x:random()*3-1.5,y:random()*3-1.5};
-    if(op<0.31)c.down(id,surfaces[Math.floor(random()*surfaces.length)],p,random()<0.2);
+    if(op<0.31)c.down(id,surfaces[Math.floor(random()*surfaces.length)],p);
     else if(op<0.65)c.move(id,p);
-    else if(op<0.96)c.up(id,random()<0.2);
+    else if(op<0.96)c.up(id);
     else c.clear();
     const s=c.snapshot();f.bridge.apply(s.pressures);
     if(i%97===0)f.drain();
@@ -492,4 +493,97 @@ test("A broken player API cannot defeat disconnect cleanup",()=>{
       assert.ok(Object.values(s.listeners).every(set=>set.size===0));
     } finally {b.dispose()}
   }
+});
+
+function consolePage(labels, locale = "en") {
+  const hits = [];
+  const buttons = labels.map(([text, other], index) => ({
+    textContent: text, isConnected:true, disabled:false, getClientRects:()=>[{}],
+    nextElementSibling:{tagName:"BUTTON",textContent: other}, parentElement:{childElementCount:2},
+    getAttribute:()=>null, closest:()=>null,
+    ["__reactFiber$card"]:{return:{memoizedProps:{color:"primary",fullWidth:true,children:text,onPress:()=>hits.push(index)}}}
+  }));
+  const win={}; win.top=win;
+  const doc={hasFocus:()=>true,hidden:false,activeElement:null,querySelector:()=>null,querySelectorAll:()=>buttons};
+  Object.assign(globalThis,{window:win,document:doc,location:new URL("app://./"+locale+"/home/")});
+  return {buttons,hits,win,doc};
+}
+const card=["Start stream","Enable auto-connect"];
+const preferredCard=["Start stream","Auto-connect enabled"];
+test("Exact translated, original console buttons select only their primary callback",()=>{
+  for (const [locale,label,other] of [
+    ["en",...card],["zh","开始串流","启用快速连接"],["zht","開始串流","啟用快速連接"],
+    ["jp",...card],["pt","Iniciando o stream","Ativar conexão automática"],
+    ["zh","开机串流","启用快速连接"],["en","Power on and stream",card[1]]]) {
+    const s=consolePage([[label,other]],locale);
+    assert.equal(startConsole(false),"started");assert.deepEqual(s.hits,[0]);
+  }
+});
+test("Multiple consoles never guess, respect existing default and avoid racing native startup",()=>{
+  for(const labels of [[card,card],[preferredCard,preferredCard]]) {
+    const s=consolePage(labels);assert.equal(startConsole(true),"choose");assert.deepEqual(s.hits,[]);
+  }
+  const s=consolePage([card,preferredCard]);
+  assert.equal(startConsole(false),"configured");assert.deepEqual(s.hits,[]);
+  assert.equal(startConsole(true),"started");assert.deepEqual(s.hits,[1]);
+});
+test("No launch when backgrounded, editing, loading, disabled, spoofed or on another route",()=>{
+  for (const alter of [
+    s=>s.win.top={},s=>s.doc.hidden=true,s=>s.doc.hasFocus=()=>false,
+    s=>s.doc.activeElement={closest:()=>({})}, s=>s.doc.querySelector=()=>({}),
+    s=>s.buttons[0].disabled=true, s=>s.buttons[0].getAttribute=()=>"true",
+    s=>s.buttons[0].isConnected=false, s=>s.buttons[0].nextElementSibling.textContent="Delete",
+    s=>s.buttons[0].getClientRects=()=>[],s=>s.buttons[0]["__reactFiber$card"]=null,
+    s=>s.buttons[0]["__reactFiber$card"].return.memoizedProps.color="danger",
+    ()=>globalThis.location=new URL("https://example.org/en/home/"),
+    ()=>globalThis.location=new URL("app://./en/stream/"),
+    ()=>globalThis.location=new URL("app://./en/settings/"),
+    ()=>globalThis.location=new URL("app://user@./en/home/")]) {
+    const s=consolePage([card]);alter(s);
+    assert.notEqual(startConsole(true,true),"started");assert.deepEqual(s.hits,[]);
+  }
+});
+test("A library visit can switch to Consoles only after an explicit request, never start a cloud title",()=>{
+  const s=consolePage([card]);const nav=[];
+  globalThis.location={href:"app://./zh/xcloud/",pathname:"/zh/xcloud/",assign:p=>nav.push(p)};
+  assert.equal(startConsole(false),"cancel");assert.deepEqual(nav,[]);
+  assert.equal(startConsole(false,true),"navigating");
+  assert.deepEqual(nav,["/zh/home"]);assert.deepEqual(s.hits,[]);
+});
+test("Disconnect ignores unrelated callbacks, stale players, dialogs and the power-off function",()=>{
+  const s=streamPage(), b=openStream(), seen=[];
+  const owner=s.holder["__reactFiber$owned"].return.alternate;
+  owner.child={type:{name:"DifferentDialog"},memoizedProps:{
+    onDisconnectPowerOff:()=>seen.push("unsafe"), onCancel:()=>seen.push("unrelated"),
+    show:false,content:"",confirmText:"OK"
+  }};
+  try {
+    assert.equal(b.disconnect(),false);
+    owner.child.memoizedProps={connectState:"connected",onDisconnect:()=>seen.push("safe"),
+      onPressNexus:()=>{},setDrawerOpen:()=>{},onDisconnectPowerOff:()=>seen.push("unsafe")};
+    s.modal(true);assert.equal(b.disconnect(),false);
+    s.modal(false);s.focus(false);assert.equal(b.disconnect(),false);
+    s.focus(true);assert.equal(b.disconnect(),true);assert.equal(b.disconnect(),false);
+    assert.deepEqual(seen,["safe"]);
+  } finally { b.dispose() }
+});
+test("Capture requires a single live media track and fails closed on missing, muted or tainted video",()=>{
+  const s=streamPage(),b=openStream();let draws=0;
+  const OldStream=globalThis.MediaStream;
+  globalThis.MediaStream=class {
+    active=true; track={readyState:"live",muted:false}; getVideoTracks(){return [this.track]}
+  };
+  const source=new MediaStream();
+  const video={isConnected:true,readyState:3,ended:false,error:null,srcObject:source,videoWidth:1920,videoHeight:1080};
+  s.doc.createElement=()=>({getContext:()=>({drawImage:()=>draws++}),toDataURL:()=>{throw Error("Tainted")}});
+  try {
+    for(const videos of [[],[video,video],[{...video,ended:true}],[{...video,readyState:1}],
+        [{...video,videoWidth:99999}],[{...video,srcObject:null}],[{...video,isConnected:false}]]) {
+      s.holder.querySelectorAll=()=>videos;assert.equal(b.capture(),0);
+    }
+    s.holder.querySelectorAll=()=>[video];source.track.muted=true;assert.equal(b.capture(),0);
+    source.track.muted=false;s.focus(false);assert.equal(b.capture(),0);
+    assert.equal(draws,0);s.focus(true);assert.equal(b.capture(),0);assert.equal(draws,1);
+    assert.equal(b.nextFramePart(),"");assert.equal(b.status().ready,true);
+  } finally { b.dispose();globalThis.MediaStream=OldStream; }
 });

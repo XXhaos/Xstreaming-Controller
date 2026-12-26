@@ -1,7 +1,8 @@
-XStreaming Controller 1.0.0 · 2026-12-26
-自动检查摘要。已移除本机路径、临时目录和耗时。这里只包含离线结果。
+XStreaming Controller 1.1.0 · Offline verification
+macOS arm64 / universal release / target macOS 13
 
-[npm test]
+Mapping, session, capture and restoration
+-----------------------------------------
 ✔ Default aliases and a fully remapped keyboard work through the real driver
 ✔ Unbound controls, unknown actions, invalid values and special names do not fall back to defaults
 ✔ Remapping a held key cannot release a different physical button
@@ -18,7 +19,7 @@ XStreaming Controller 1.0.0 · 2026-12-26
 ✔ No DOM keyboard dispatch or OS key posting in the bridge
 ✔ Eight-way D-pad, center dead zone and stick circular limit
 ✔ Independent contact ownership, cancellation and leaving a button
-✔ Pin two mouse buttons, drag a stick, toggle a pin and release all
+✔ Simultaneous real contacts work and nothing stays active after release
 ✔ A joystick remains captured outside the circle then returns to center
 ✔ Partially bound pads expose only mapped buttons and axis directions to the UI and transport
 ✔ 75,000 deterministic mixed events end neutral without stale keys
@@ -31,24 +32,56 @@ XStreaming Controller 1.0.0 · 2026-12-26
 ✔ Driver errors during a multi-button change or a release always restore the original fields
 ✔ Replacing the keyboard state retires only the old virtual fields
 ✔ A broken player API cannot defeat disconnect cleanup
-ℹ tests 29
-ℹ pass 29
+✔ Exact translated, original console buttons select only their primary callback
+✔ Multiple consoles never guess, respect existing default and avoid racing native startup
+✔ No launch when backgrounded, editing, loading, disabled, spoofed or on another route
+✔ A library visit can switch to Consoles only after an explicit request, never start a cloud title
+✔ Disconnect ignores unrelated callbacks, stale players, dialogs and the power-off function
+✔ Capture requires a single live media track and fails closed on missing, muted or tainted video
+ℹ tests 35
+ℹ suites 0
+ℹ pass 35
 ℹ fail 0
+ℹ cancelled 0
 ℹ skipped 0
-Swift process, route, input and settings assertions passed: 92
+ℹ todo 0
+ℹ duration_ms 2082.756209
+Swift process, route, input and settings assertions passed: 149
+Read-only TIS probe: current ID available=true, enabled WeType mode=true
+PASS capture, restoration and named pasteboard assertions: 100
 PASS offline anonymous pipe: framing, ordering, large request, session, errors, timeout, child exit and closure
+PASS flow wait for console and start exactly once
+PASS flow no media request before input-source verification
+PASS flow large frame transfer and cleanup
+PASS flow mid-transfer source change cancels and discards frame
+PASS flow toolbar remains available without mapped input
+PASS flow in-flight status fixture
+PASS flow disconnect happens once before quit
+PASS flow exit follows stable return to home, no reconnection
+PASS flow old session cannot capture after disconnect
+PASS flow flush and close simulation
+PASS flow manual path cannot initiate a stream
+PASS flow multiple consoles require user choice
+PASS flow lost reply never repeats Start stream
+PASS flow manually started session attaches
+PASS flow failed disconnect never quits the player
 
-[npm run test:ui]
+AppKit / WKWebView
+------------------
 PASS Offline build cannot discover or start an installed player
+PASS Main action names console streaming
+PASS Preview cannot capture or close, and has no lock control
+PASS Eye persists in hidden preview
+PASS Same eye button restores the preview
 PASS Preview renders the controls
 PASS Opacity and scale saved after native slider clicks
 PASS Enable / hide switch saved
 PASS Native settings drag persists the face-button group
 PASS Preset persisted through AppKit
 PASS Reset persisted through AppKit
-PASS All 16 controls plus two toolbar buttons are present
+PASS All 16 controls plus three toolbar buttons are present
 PASS Transparent nonactivating panel
-PASS Unbound controls cannot emit input or acquire a pin
+PASS Unbound controls cannot emit input
 PASS Mouse down/up A
 PASS Mouse down/up B
 PASS Mouse down/up X
@@ -73,10 +106,17 @@ PASS Right continuous fractional drag and clamp
 PASS Right recentered on mouse up
 PASS Moving outside a button releases it before mouse up
 PASS 12 rapid mouse clicks
-PASS Secondary clicks pin both triggers and renew the hold
-PASS Release-all toolbar button clears both pins
-PASS Primary mouse can hold two buttons with Hold mode
-PASS Native reset clears Hold mode
+PASS Right clicks neither latch nor emit any control
+PASS Toolbar order is eye, capture, close
+PASS Hidden gamepad keeps toolbar and releases all other hit regions
+PASS Capture is available while controls are hidden
+PASS Second eye click restores all 16 controls at the same coordinates
+PASS One click only arms a clearly labeled confirmation
+PASS Confirm target does not shift under the pointer
+PASS Capture cancels pending close without sending input
+PASS Two quick clicks confirm exactly one simulated disconnect
+PASS Toolbar actions leave following clicks neutral
+PASS Native reset leaves the gamepad neutral
 PASS Mouse held, not a single tap
 PASS Lost mouse-up safety net
 PASS WebKit resize 640×360
@@ -84,29 +124,59 @@ PASS WebKit resize 1380×800
 PASS WebKit resize 640×790
 PASS WebKit resize 1920×1080
 PASS Test ends with panel hidden and no player
-Panel / WebKit assertions: 45, failed: 0
-PASS offline Web / console-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
-PASS offline Web / cloud-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
-PASS offline Native / console-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
-PASS offline Native / cloud-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
+Panel / WebKit assertions: 56, failed: 0
+PASS offline Web / console-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
+PASS offline Web / cloud-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
+PASS offline Native / console-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
+PASS offline Native / cloud-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
 
-[npm run test:fullscreen]
-Offline native full-screen check: visible=true inFront=true focusPreserved=true screenBounds=true
+Signed DMG / React, HeroUI and generated MediaStream
+----------------------------------------------------
+PASS Non-network React fixture home/
+PASS Production home bridge finds the primary React onPress
+PASS Only the Start stream action runs
+PASS Non-network React fixture stream/?bar
+PASS Synthetic MediaStream supplies a decoded frame
+PASS Production stream bridge discovers the React player
+PASS Copied media dimensions independent of the 960×540 window
+PASS Red and blue video pixels preserved beneath a solid green UI layer
+PASS Frame was discarded after transferring
+PASS Disconnect can execute only once
+PASS Normal stop callback, never power-off
+PASS Non-network React fixture stream/?idle
+PASS Synthetic MediaStream supplies a decoded frame
+PASS Production stream bridge discovers the React player
+PASS Copied media dimensions independent of the 960×540 window
+PASS Red and blue video pixels preserved beneath a solid green UI layer
+PASS Frame was discarded after transferring
+PASS Actual active WeType readback, real frame, private pasteboard and 3-second wait, no source change
+PASS Disconnect can execute only once
+PASS Normal stop callback, never power-off
+PASS Test panel never takes focus
+PASS offline React page integration / HeroUI
 
-[DMG → app → stream.js → xstreaming-player 0.3.4]
-PASS offline Web / console-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
-PASS offline Web / cloud-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
-PASS offline Native / console-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
-PASS offline Native / cloud-shaped route / 69 gamepad packets / 0 keyboard, mouse and pointer frames
-
-[Read-only copied release]
-Copied release launch=true unchangedPlayerProcesses=true noTCPListener=true
-PASS copied release closed normally without launching or restarting the player
-
-[Release bundle verification]
+Signed DMG / inspection, playback and local install
+---------------------------------------------------
 arm64 verified. No system key posting, global monitor, Accessibility, listening socket or QA symbols.
 x86_64 verified. No system key posting, global monitor, Accessibility, listening socket or QA symbols.
 Release bundle verified.
+PASS offline Web / console-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
+PASS offline Web / cloud-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
+PASS offline Native / console-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
+PASS offline Native / cloud-shaped route / 65 gamepad packets / 0 keyboard, mouse and pointer frames
+PASS offline React page integration / HeroUI
+OK private install staging path
+OK verified controller bundle IDs and versions
+OK no player or game will be interrupted
+OK only previous installed controller can close
+OK previous controller quit normally
+OK safe to replace controller only
+OK atomic version swap
+arm64 verified. No system key posting, global monitor, Accessibility, listening socket or QA symbols.
+x86_64 verified. No system key posting, global monitor, Accessibility, listening socket or QA symbols.
+Release bundle verified.
+OK ready to open only the new controller
+OK installed controller launched
+OK one controller alive, official client has not started
 
-[Clean checkout, npm ci --offline and npm run dmg]
-PASS independent archive rebuild and identical packaged web resources
+Not tested on live Xbox or xCloud sessions in 1.1.0. No real keyboard-source change, general clipboard write, mobile delivery, physical controller or Intel hardware test.

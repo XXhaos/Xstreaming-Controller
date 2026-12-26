@@ -48,7 +48,7 @@ for (const kernel of ["Web","Native"]) for (const cloud of [false,true]) {
   assert.ok(bridge && !bridge.diagnose);
   assert.equal(bridge.status(false).ready,true);
   assert.equal(Object.keys(bridge.status().keys).length,25);
-  let count=0,pins=0,clicks=0,left=false,right=false,prevA=0;
+  let count=0,diagonals=0,clicks=0,left=false,right=false,prevA=0;
   try {
     for (const desired of frames) {
       assert.equal(bridge.apply(desired),true);
@@ -60,7 +60,7 @@ for (const kernel of ["Web","Native"]) for (const cloud of [false,true]) {
       }
       if(state.A&&!prevA)clicks++;
       prevA=state.A;
-      if(state.LeftTrigger&&state.RightTrigger)pins++;
+      if(state.DPadRight&&state.DPadUp)diagonals++;
       if(Math.abs(state.LeftThumbXAxis)>0.25&&Math.abs(state.LeftThumbXAxis)<0.9)left=true;
       if(Math.abs(state.RightThumbXAxis)>0.25&&Math.abs(state.RightThumbXAxis)<0.9)right=true;
       const batch=input.getGamepadQueue();
@@ -74,7 +74,7 @@ for (const kernel of ["Web","Native"]) for (const cloud of [false,true]) {
         assert.equal(view.getInt16(22,true),Math.trunc(state.RightThumbXAxis*32767)||0);
       }
     }
-    assert.ok(count>50&&pins>0&&clicks>=2&&left&&right);
+    assert.ok(count>50&&diagonals>0&&clicks>=2&&left&&right);
     assert.deepEqual([input.getKeyboardQueueLength(),input.getMouseQueueLength(),input.getPointerQueueLength()],[0,0,0]);
     bridge.apply({B:1});assert.equal(keyboard.requestState().B,1);
     bridge.status(false);assert.equal(keyboard.requestState().B,0,"Neutral heartbeat heals a lost up edge");

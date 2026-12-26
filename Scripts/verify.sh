@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 app="${1:-dist/XStreaming Controller.app}"
 bin="$app/Contents/MacOS/XStreaming Controller"
 res="$app/Contents/Resources"
-test -f "$bin" && test -f "$res/stream.js"
+test -f "$bin" && test -f "$res/stream.js" && test -f "$res/home.js"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = local.xstreaming.controller
 codesign --verify --deep --strict --all-architectures "$app"
 case "$(xcrun lipo -archs "$bin")" in
@@ -20,16 +20,26 @@ for arch in arm64 x86_64; do
         echo "Release contains a prohibited input, network, QA or private path reference" >&2
         exit 1
     fi
+    for required in TISCopyCurrentKeyboardInputSource TISSelectInputSource TISCreateInputSourceList NSPasteboard; do
+        grep -q "$required" "$work/$arch.symbols"
+    done
     grep -q -- '--remote-debugging-pipe' "$work/$arch.strings"
     echo "$arch verified. No system key posting, global monitor, Accessibility, listening socket or QA symbols."
 done
-if grep -Eq 'diagnose|getVideoPlaybackQuality|XSC_QA_|Input\.dispatch|dispatchEvent\(|new KeyboardEvent|WebSocket\(|fetch\(|XMLHttpRequest|localStorage|sessionStorage|\.cookie|nodeIntegration' "$res/stream.js"; then
+if grep -Eq 'diagnose|getVideoPlaybackQuality|XSC_QA_|Input\.dispatch|dispatchEvent\(|new KeyboardEvent|WebSocket\(|fetch\(|XMLHttpRequest|localStorage|sessionStorage|\.cookie|nodeIntegration' "$res/stream.js" "$res/home.js"; then
   echo "Unsupported bridge operation found in release." >&2
   exit 1
 fi
 for required in '_mouseKeyboardConfig' 'onKeyDown' 'onKeyUp' 'queueGamepadState' 'mergeState'; do
   grep -q "$required" "$res/stream.js"
 done
+for required in 'image/png' 'drawImage' 'onDisconnect'; do
+  grep -q "$required" "$res/stream.js"
+done
+grep -q 'onPress' "$res/home.js"
+if grep -Eq 'powerOff|onDisconnectPowerOff|getDisplayMedia|Page.captureScreenshot|CGWindowListCreateImage|screencapture' "$res/stream.js" "$res/home.js" "$work/"*.strings; then
+  echo "Unexpected power-off or desktop capture path" >&2; exit 1
+fi
 grep -q "connect-src 'none'" "$res/index.html"
 if find "$app" \( -name '*.map' -o -name 'app.asar' -o -name '*QA*' -o -name 'node_modules' \) | grep -q .; then
   echo "Unexpected release payload" >&2

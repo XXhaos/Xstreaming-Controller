@@ -1,7 +1,7 @@
 import AppKit
 import WebKit
 
-final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+@MainActor final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     var settingsPage: LocalView!
     var padPage: LocalView!
     var window: NSWindow!
@@ -18,6 +18,13 @@ final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     private var mouseGeneration = 0
     private var holdTimer: Timer?
     private var lastHold: TimeInterval = 0
+    private var confirmation = CloseConfirmation()
+    private var captureInProgress = false
+    private var notice = ""
+    private var noticeGeneration = 0
+    private lazy var screenshots = CaptureCoordinator(sources: SystemSources(), clipboard: PasteboardImages(.general),
+                                                      guardian: InputRestorer())
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     func local(_ zh: String, _ en: String) -> String { lang == "zh" ? zh : en }
 
@@ -65,15 +72,19 @@ final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         center.addObserver(self, selector: #selector(activeChanged), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         center.addObserver(self, selector: #selector(sleeping), name: NSWorkspace.willSleepNotification, object: nil)
         center.addObserver(self, selector: #selector(sleeping), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
-        let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in self?.checkInstallation() }
+        let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkInstallation() }
+        }
         RunLoop.main.add(timer, forMode: .common)
         versionCheck = timer
         // The native process and the overlay are in separate WebKit processes.
-        // A stalled overlay must not keep a pinned gamepad button down.
+        // A stalled overlay must not keep a gamepad button down.
         let watchdog = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-            guard let self, self.lastHold > 0,
-                  ProcessInfo.processInfo.systemUptime - self.lastHold > 1.5 else { return }
-            self.releaseAll()
+            Task { @MainActor in
+                guard let self, self.lastHold > 0,
+                      ProcessInfo.processInfo.systemUptime - self.lastHold > 1.5 else { return }
+                self.releaseAll()
+            }
         }
         RunLoop.main.add(watchdog, forMode: .common)
         holdTimer = watchdog
@@ -98,7 +109,8 @@ final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
 
     private func model() -> JSONObject {
         ["preferences": preferences.json, "phase": info.phase, "keys": info.keys,
-         "native": info.native, "resetId": resetId, "lang": lang]
+         "native": info.native, "resetId": resetId, "lang": lang,
+         "armed": confirmation.armed, "capturing": captureInProgress, "notice": notice]
     }
 
     private func updatePages() {
@@ -109,7 +121,7 @@ final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     }
 
     private func updateOverlay() {
-        guard info.ready, preferences.virtual_gamepad_enabled, link?.foreground == true, padPage.ready, !ending else {
+        guard info.toolsAvailable, link?.foreground == true, padPage.ready, !ending else {
             if panel.isVisible { suspendPad() }
             return
         }
@@ -117,6 +129,7 @@ final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     }
 
     private func suspendPad() {
+        confirmation.cancel()
         link?.release()
         lastHold = 0
         resetId += 1
@@ -127,7 +140,7 @@ final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
 
     private func endMouse() {
         // A final safety net for a WebKit process that misses mouseUp.
-        // A new press invalidates this check, and deliberate pins survive it.
+        // A new press invalidates this check.
         mouseGeneration += 1
         let stamp = mouseGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak self] in
@@ -152,11 +165,89 @@ final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
             guard panel.isVisible, preferences.virtual_gamepad_enabled, link?.foreground == true, info.ready else {
                 link?.release(); return
             }
+            if confirmation.armed { confirmation.cancel(); padPage.update(model()) }
             lastHold = ProcessInfo.processInfo.systemUptime
             link?.send(state)
-        case "hide": if panel.isVisible { toggleVisibility() }
+        case "hide", "capture", "closeStream":
+            guard let id = data as? Int, id == resetId, panel.isVisible,
+                  let link, link.foreground, info.toolsAvailable, !ending else { return }
+            if type == "hide" { toggleVisibility(); return }
+            guard !captureInProgress else { return }
+            if type == "capture" { capture(link); return }
+            if confirmation.click(id, at: now) {
+                clearNotice()
+                releaseAll()
+                link.disconnectAndQuit()
+            } else {
+                padPage.update(model())
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.02) { [weak self] in
+                    guard let self, !self.ending else { return }
+                    self.confirmation.expire(at: self.now)
+                    self.padPage.update(self.model())
+                }
+            }
         default: break
         }
+    }
+
+    private func clearNotice() {
+        noticeGeneration += 1
+        notice = ""
+        status?.button?.toolTip = "XStreaming Controller"
+    }
+
+    private func notify(_ message: String) {
+        noticeGeneration += 1
+        let generation = noticeGeneration
+        notice = message
+        status.button?.toolTip = message
+        updatePages()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.5) { [weak self] in
+            guard let self, self.noticeGeneration == generation, !self.ending else { return }
+            self.clearNotice()
+            self.updatePages()
+        }
+    }
+
+    private func capture(_ active: StreamLink) {
+        confirmation.cancel()
+        clearNotice()
+        captureInProgress = true
+        let generation = active.sessionGeneration
+        notice = local("正在确认微信输入法…", "Checking WeType…")
+        updatePages()
+        Task { @MainActor [weak self, weak active] in
+            guard let self else { return }
+            let outcome = await self.screenshots.run(available: {
+                guard let active else { return false }
+                return !self.ending && self.link === active && active.sessionGeneration == generation &&
+                    active.foreground && self.info.toolsAvailable && self.panel.isVisible
+            }, frame: { verified in
+                guard let active else { return nil }
+                self.notice = self.local("正在截取游戏画面并复制，等待微信输入法读取…", "Copying the game frame and waiting for WeType…")
+                self.padPage.update(self.model())
+                return await active.copyFrame(generation: generation, verified: verified)
+            })
+            self.captureInProgress = false
+            if !self.ending { self.notify(self.message(for: outcome)) }
+        }
+    }
+
+    private func message(for result: CaptureResult) -> String {
+        let text: String
+        switch result.outcome {
+        case .copied: text = local("游戏画面已复制到剪贴板，请等待手机端接收。", "Game frame copied. Please wait for it on your phone.")
+        case .missing: text = local("请安装并启用微信输入法，已取消截屏。", "Install and enable WeType. Capture cancelled.")
+        case .unknown: text = local("无法确认当前输入法或安全恢复方式，已取消截屏。", "Could not verify the input source or its recovery. Capture cancelled.")
+        case .switching: text = local("未能确认微信输入法已激活，未复制图片。", "WeType activation could not be verified. No image was copied.")
+        case .unavailable: text = local("暂时无法读取游戏画面，请在视频播放时重试。", "No game frame available. Retry while video is playing.")
+        case .write: text = local("截屏失败，未能将图片写入剪贴板。", "Could not write the image to the clipboard.")
+        case .interrupted: text = local("串流状态已变化，截屏已取消。", "The stream changed. Capture cancelled.")
+        case .clipboardChanged: text = local("已复制图片，随后剪贴板被替换，无法确认同步。", "Image copied, then the clipboard changed. Sync is unconfirmed.")
+        case .unconfirmed: text = local("图片已复制，微信输入法的同步状态未知。", "Image copied. WeType sync is unconfirmed.")
+        case .busy: text = local("上一张截屏仍在处理中。", "Another capture is still in progress.")
+        }
+        return result.restored ? text : text + local(" 未能确认原输入法已恢复，请检查输入源。", " Check your input source. Restoration could not be verified.")
     }
 
     private func settingMessage(_ type: String, _ data: Any?) {
@@ -177,9 +268,10 @@ final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
             UserDefaults.standard.set(value, forKey: "Language")
             buildMainMenu()
             updatePages()
+        case "hide": toggleVisibility()
         case "activate": activatePlayer()
-        case "launch": launch()
-        case "reopen": askToReopen()
+        case "launch": startStream()
+        case "manual": openOnly()
         default: break
         }
     }
@@ -192,17 +284,30 @@ final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     }
 
     @objc func sleeping() {
+        if captureInProgress { screenshots.shutdown() }
         link?.pause()
         suspendPad()
     }
 
-    @objc func launch() {
-        guard link == nil, !ending, let install = Installation.find() else { return }
-        if !install.running.isEmpty { checkInstallation(); return }
+    @objc func startStream() { launch(connect: true) }
+    @objc func openOnly() { launch(connect: false) }
+
+    private func launch(connect: Bool) {
+        guard !ending, !reconnecting else { return }
+        if let link {
+            if connect && info.phase == "waiting" { link.requestConsole() }
+            activatePlayer()
+            return
+        }
+        guard let install = Installation.find() else { checkInstallation(); return }
+        if !install.running.isEmpty { askToReopen(connect: connect); return }
         guard let url = Bundle.main.url(forResource: "stream", withExtension: "js"),
-              let script = try? String(contentsOf: url, encoding: .utf8) else { return }
+              let script = try? String(contentsOf: url, encoding: .utf8),
+              let second = Bundle.main.url(forResource: "home", withExtension: "js"),
+              let home = try? String(contentsOf: second, encoding: .utf8) else { return }
+        clearNotice()
         do {
-            let controller = try StreamLink(installation: install, script: script)
+            let controller = try StreamLink(installation: install, script: script, home: home)
             link = controller
             info = controller.info
             updatePages()
@@ -220,16 +325,24 @@ final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
                 self.info = StreamInfo(phase: "idle")
                 self.updatePages()
             }
+            controller.onIssue = { [weak self, weak controller] _ in
+                guard let self, self.link === controller else { return }
+                self.notify(self.local("未能确认安全断开，已保留 XStreaming。请在原版中手动断开。", "Disconnect could not be verified. XStreaming was left open. Please disconnect in the app."))
+            }
+            if connect { controller.requestConsole() }
             controller.start()
             window.orderOut(nil)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.activatePlayer() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self, weak controller] in
+                guard let self, self.link === controller, !self.info.toolsAvailable else { return }
+                self.activatePlayer()
+            }
         } catch {
             info = StreamInfo(phase: "error")
             updatePages()
         }
     }
 
-    @objc func askToReopen() {
+    private func askToReopen(connect: Bool) {
         guard link == nil, !reconnecting, let running = Installation.find()?.running, running.count == 1 else {
             showSettings()
             return
@@ -245,17 +358,17 @@ final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         reconnecting = true
         info = StreamInfo(phase: "starting")
         updatePages()
-        waitForExit(app, attempts: 75)
+        waitForExit(app, attempts: 75, connect: connect)
     }
 
-    private func waitForExit(_ app: NSRunningApplication, attempts: Int) {
+    private func waitForExit(_ app: NSRunningApplication, attempts: Int, connect: Bool) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             guard let self, !self.ending else { return }
             if app.isTerminated {
                 self.reconnecting = false
-                self.launch()
+                self.launch(connect: connect)
             } else if attempts > 0 {
-                self.waitForExit(app, attempts: attempts - 1)
+                self.waitForExit(app, attempts: attempts - 1, connect: connect)
             } else {
                 self.reconnecting = false
                 self.checkInstallation()
@@ -279,11 +392,13 @@ final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     @objc func toggleVisibility() {
         preferences.virtual_gamepad_enabled.toggle()
         preferences.save()
-        if !preferences.virtual_gamepad_enabled { suspendPad() }
+        confirmation.cancel()
+        releaseAll()
         updatePages()
     }
 
     @objc func releaseAll() {
+        confirmation.cancel()
         lastHold = 0
         link?.release()
         resetId += 1
@@ -298,6 +413,7 @@ final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
 
     func applicationWillTerminate(_ notification: Notification) {
         ending = true
+        if captureInProgress { screenshots.shutdown() }
         versionCheck?.invalidate()
         holdTimer?.invalidate()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
@@ -332,10 +448,9 @@ final class ControllerApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        if link == nil {
-            let external = info.phase == "external"
-            menu.addItem(item(external ? local("重新打开并连接…", "Reopen & Connect…") : local("打开 XStreaming", "Open XStreaming"),
-                              external ? #selector(askToReopen) : #selector(launch)))
+        if link == nil || info.phase == "waiting" {
+            menu.addItem(item(local("打开 XStreaming 串流", "Start XStreaming stream"), #selector(startStream)))
+            menu.addItem(item(local("仅打开应用", "Open app only"), #selector(openOnly)))
         } else {
             menu.addItem(item(local("切回 XStreaming", "Return to XStreaming"), #selector(activatePlayer)))
         }

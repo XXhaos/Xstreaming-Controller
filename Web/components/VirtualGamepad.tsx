@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { post, t } from "../native";
-import { GamepadContacts, outside, type Surface } from "../lib/gamepadContacts";
+import { GamepadContacts, type Surface } from "../lib/gamepadContacts";
 import { groups, groupSizes, layoutFor, type Group, type Point, type Positions, type Preferences } from "../lib/gamepadLayout";
 import type { Action, ButtonName } from "../lib/virtualKeyboard";
 
@@ -12,6 +12,9 @@ type Props = {
   preview: boolean;
   resetId: number;
   editing?: boolean;
+  armed?: boolean;
+  capturing?: boolean;
+  notice?: string;
   onLayout?: (layout: Positions) => void;
 };
 
@@ -27,19 +30,11 @@ function coordinates(e: PointerEvent<HTMLElement>, isStick: boolean): Point {
   };
 }
 
-function LockIcon({ locked }: { locked: boolean }) {
-  return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-    <rect x="5" y="10" width="14" height="11" rx="3" />
-    <path d={locked ? "M8 10V7a4 4 0 0 1 8 0v3" : "M8 10V7a4 4 0 0 1 8 0"} />
-    <path d="M12 14v3" />
-  </svg>;
-}
-
-export default function VirtualGamepad({ preferences, keys, preview, editing = false, resetId, onLayout }: Props) {
+export default function VirtualGamepad({ preferences, keys, preview, editing = false, resetId, onLayout, armed, capturing, notice }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [view, setView] = useState(idle);
-  const [hold, setHold] = useState(false);
+  const visible = preferences.virtual_gamepad_enabled || editing;
   const contacts = useMemo(() => new GamepadContacts(), []);
   const [dragged, setDragged] = useState<Positions>({});
   const drag = useRef<{ id: number; group: Group; dx: number; dy: number }>();
@@ -74,7 +69,6 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
   const reset = useCallback(() => {
     drag.current = undefined;
     setDragged({});
-    setHold(false);
     contacts.clear();
     refresh();
   }, [contacts, refresh]);
@@ -96,19 +90,19 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
     }, 300);
     if (!preview) {
       window.controllerMouseEnded = () => {
-        contacts.releasePointers();
+        contacts.clear();
         refresh();
       };
     }
     const onVisibility = () => { if (document.hidden) reset(); };
     const onLostPointer = (e: globalThis.PointerEvent) => {
       if (contacts.has(e.pointerId)) {
-        contacts.up(e.pointerId, true);
+        contacts.up(e.pointerId);
         refresh();
       }
     };
     // Pointer capture normally delivers up to the control. Handle cancellation
-    // and loss of the whole window independently, including pinned buttons.
+    // and loss of the whole window independently.
     window.addEventListener("blur", reset);
     window.addEventListener("pagehide", reset);
     window.addEventListener("pointercancel", onLostPointer, true);
@@ -130,7 +124,7 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
     };
   }, [preview, reset, refresh, contacts]);
 
-  useEffect(() => { reset(); }, [editing, reset, resetId]);
+  useEffect(() => { reset(); }, [editing, reset, resetId, visible]);
 
   useEffect(() => {
     if (preview || !root.current) return;
@@ -140,7 +134,7 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
       return [r.left, r.top, r.width, r.height];
     });
     post("regions", regions);
-  }, [size, preferences, preview, editing, view.pinned.size, hold, dragged, resetId]);
+  }, [size, preferences, preview, editing, visible, dragged, resetId]);
 
   const mappedKey = (action: Action) => !available.current || !!available.current[action];
 
@@ -162,14 +156,14 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
         if (editing) return;
         e.stopPropagation();
         e.preventDefault();
-        if (!mapped || (e.button !== 0 && e.button !== 2) || (isStick && e.button === 2)) return;
+        if (!mapped || e.button !== 0) return;
         e.currentTarget.setPointerCapture(e.pointerId);
-        contacts.down(e.pointerId, name, coordinates(e, isStick), hold || e.button === 2);
+        contacts.down(e.pointerId, name, coordinates(e, isStick));
         refresh();
       },
       onPointerLeave(e: PointerEvent<HTMLElement>) {
         if (ordinary && contacts.has(e.pointerId) && !e.currentTarget.hasPointerCapture(e.pointerId)) {
-          contacts.up(e.pointerId, true);
+          contacts.up(e.pointerId);
           refresh();
         }
       },
@@ -187,13 +181,12 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
         e.preventDefault();
         e.stopPropagation();
         if (!contacts.has(e.pointerId)) return;
-        const p = coordinates(e, isStick);
-        contacts.up(e.pointerId, !isStick && outside(name, p));
+        contacts.up(e.pointerId);
         refresh();
       },
       onLostPointerCapture(e: PointerEvent<HTMLElement>) {
         if (!contacts.has(e.pointerId)) return;
-        contacts.up(e.pointerId, true);
+        contacts.up(e.pointerId);
         refresh();
       },
     };
@@ -202,9 +195,8 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
   function button(name: ButtonName, text: string, icon?: string) {
     const pressed = !!view.pressures[name] && mappedKey(name);
     return <button type="button" key={name} {...surface(name)} aria-pressed={pressed}
-      className="vg-button" data-held={view.pinned.has(name)}>
+      className="vg-button">
       {icon ? <svg aria-hidden="true" viewBox="0 0 1024 1024" className="vg-icon" fill="currentColor"><path d={__PAD_ICONS__[icon]} /></svg> : text}
-      {view.pinned.has(name) && <span className="vg-pin"><LockIcon locked /></span>}
     </button>;
   }
 
@@ -226,7 +218,7 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
     dpad: <div {...surface("DPad")} role="group" className="vg-dpad">
       {directions.map((name, i) =>
         <span key={name} data-direction={name} data-active={!!view.pressures[name] && mappedKey(name)}
-          data-held={view.pinned.has(name)} data-unmapped={!mappedKey(name)} style={{ transform: `rotate(${i * 90}deg)` }}>
+          data-unmapped={!mappedKey(name)} style={{ transform: `rotate(${i * 90}deg)` }}>
           <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M12 5 21 16H3Z" /></svg>
         </span>
       )}
@@ -273,22 +265,37 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
     onContextMenu={e => { e.preventDefault(); e.stopPropagation(); }}
     onClick={e => { e.preventDefault(); e.stopPropagation(); }}
     onDoubleClick={e => { e.preventDefault(); e.stopPropagation(); }}>
-    {!editing && <div className="vg-tools">
-      {!preview && <button type="button" tabIndex={-1} data-pad-tool="hide" title={t("hide")}
-        onMouseDown={e => e.preventDefault()} onClick={() => { reset(); post("hide"); }}>
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="m3 3 18 18M9 5q7-2 13 7l-3 4M5 7l-3 5q5 8 14 6M10 10a3 3 0 0 0 4 4"/></svg>
-      </button>}
-      <button type="button" tabIndex={-1} aria-pressed={hold} onMouseDown={e => e.preventDefault()}
-        onClick={() => setHold(v => !v)} title={t("pad_hold_hint")} data-pad-tool="hold">
-        <LockIcon locked={hold} />{t("pad_hold")}
+    {!editing && <div className="vg-tools" role="group" aria-label={t("tools")}>
+      <button type="button" tabIndex={-1} data-pad-tool="hide" title={t(visible ? "hide" : "show")}
+        aria-label={t(visible ? "hide" : "show")} onMouseDown={e => e.preventDefault()}
+        onClick={() => { reset(); post("hide", generation.current); }}>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+          {visible ? <path d="m3 3 18 18M9 5q7-2 13 7l-3 4M5 7l-3 5q5 8 14 6M10 10a3 3 0 0 0 4 4"/> :
+            <><path d="M2 12Q12-3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></>}
+        </svg>
       </button>
-      {view.pinned.size > 0 && <button type="button" tabIndex={-1} data-pad-tool="release"
-        onMouseDown={e => e.preventDefault()} onClick={reset}>{t("pad_release")} · {view.pinned.size}</button>}
+      <button type="button" tabIndex={-1} data-pad-tool="capture" disabled={preview || capturing}
+        title={t(preview ? "live_only" : "capture_hint")} onMouseDown={e => e.preventDefault()}
+        onClick={() => post("capture", generation.current)}>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+          <path d="M3 6.5h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-12a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/>
+        </svg>
+        {t(capturing ? "copying" : "capture")}
+      </button>
+      <button type="button" tabIndex={-1} data-pad-tool="close" disabled={preview || capturing} data-armed={!!armed}
+        title={t(preview ? "live_only" : "close_hint")} onMouseDown={e => e.preventDefault()}
+        onClick={() => post("closeStream", generation.current)}>
+        {!armed && <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="2" aria-hidden="true">
+          <path d="M12 2v10M6.5 5.5a9 9 0 1 0 11 0"/>
+        </svg>}
+        {t(armed ? "confirm" : "close")}
+      </button>
     </div>}
+    {!preview && (notice || armed) && <output className="vg-toast" role="status">{armed ? t("confirm_hint") : notice}</output>}
     {preview && !editing && <output className="vg-readout" data-active={!!readout}>
-      {readout || t("pad_ready")}
+      {visible ? readout || t("pad_ready") : t("show_hint")}
     </output>}
-    {size.width > 0 && size.height > 0 && groups.map(group => {
+    {visible && size.width > 0 && size.height > 0 && groups.map(group => {
       const { x, y } = layout.position(group);
       const [width, height] = groupSizes[group];
       return <div key={group} className="vg-group" data-group={group} {...dragHandlers(group)}

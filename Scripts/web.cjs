@@ -18,6 +18,11 @@ const result = esbuild.buildSync({
   bundle: true, minify: true, platform: "browser", target: "chrome138", write: false,
 });
 fs.writeFileSync(out+"/stream.js", "(()=>{"+result.outputFiles[0].text+";return StreamScope.openStream()})()");
+const home = esbuild.buildSync({
+  entryPoints: ["Web/home.ts"], format: "iife", globalName: "HomeScope",
+  bundle: true, minify: true, platform: "browser", target: "chrome138", write: false,
+});
+fs.writeFileSync(out+"/home.js", "((allowConfigured,fromLibrary)=>{"+home.outputFiles[0].text+";return HomeScope.startConsole(allowConfigured,fromLibrary)})");
 for (const dep of ["react", "react-dom", "scheduler"]) {
   fs.copyFileSync("node_modules/"+dep+"/LICENSE", out+"/LICENSE-"+dep+".txt");
 }

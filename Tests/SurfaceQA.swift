@@ -11,7 +11,11 @@ final class SurfaceQA {
     private var boxes: [String: [Double]] = [:]
     private var failures = 0
     private var number = 0
-    private var pulses = 0
+    private var tools: [String] = []
+    private var panelModel: JSONObject = [:]
+    private var confirmation = CloseConfirmation()
+    private var exits = 0
+    private var regions = 0
     private var checks = 0
     private var panel: GamepadPanel { app.panel }
     private var pad: LocalView { app.padPage }
@@ -103,6 +107,20 @@ final class SurfaceQA {
         guard pad.ready && settings.ready && app.link == nil else { return 2 }
         await advance(300)
         let preview = await readLayout(settings.view)
+        let heading = (try? await settings.view.evaluateJavaScript("document.querySelector('.primary').textContent")) as? String
+        ensure(heading?.contains("打开 XStreaming 串流") == true, "Main action names console streaming")
+        let disabled = (try? await settings.view.evaluateJavaScript("""
+          document.querySelector('[data-pad-tool=capture]').disabled && document.querySelector('[data-pad-tool=close]').disabled
+        """)) as? Bool
+        ensure(disabled == true && preview["hide"] != nil && preview["hold"] == nil, "Preview cannot capture or close, and has no lock control")
+        _ = try? await settings.view.evaluateJavaScript("document.querySelector('[data-pad-tool=hide]').click()")
+        await advance()
+        let hidden = await readLayout(settings.view)
+        ensure(hidden["A"] == nil && hidden["hide"] == preview["hide"] && !Preferences.read().virtual_gamepad_enabled, "Eye persists in hidden preview")
+        _ = try? await settings.view.evaluateJavaScript("document.querySelector('[data-pad-tool=hide]').click()")
+        await advance()
+        ensure(Preferences.read().virtual_gamepad_enabled, "Same eye button restores the preview")
+
         ensure(preview["A"] != nil && preview["RightStick"] != nil && preview["Nexus"] != nil, "Preview renders the controls")
         _ = try? await settings.view.evaluateJavaScript("document.querySelector('.reset').click()")
         await advance()
@@ -149,13 +167,37 @@ final class SurfaceQA {
         let reset = Preferences.read()
         ensure(reset.virtual_gamepad_position == "standard" && reset.virtual_gamepad_layout.isEmpty &&
                reset.virtual_gamepad_scale == 1 && reset.virtual_gamepad_opacity == 0.6, "Reset persisted through AppKit")
+        // Use the offline idle model in the manual. The QA executable still
+        // cannot resolve Installation.find() or launch the official app.
+        settings.update(["preferences":reset.json, "phase":"idle", "resetId":0, "keys":[String:String](),
+                         "native":false, "lang":"zh"])
+        await advance(160)
+        if let image = try? await settings.view.takeSnapshot(configuration: nil),
+           let data = image.tiffRepresentation, let rep = NSBitmapImageRep(data: data),
+           let png = rep.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(fileURLWithPath: "build/settings-preview.png"))
+        }
         app.window.orderOut(nil)
         await advance(180)
         let keys = Dictionary(uniqueKeysWithValues: InputFilter.all.map { ($0, "test-" + $0) })
         pad.message = { [weak self] kind, value in
             guard let self else { return }
-            if kind == "regions" { self.panel.receive(value) }
-            if kind == "heartbeat" { self.pulses += 1 }
+            if kind == "regions" {
+                self.panel.receive(value)
+                self.regions = (value as? [[Double]])?.count ?? 0
+            }
+            if ["closeStream", "capture", "hide"].contains(kind), let id = value as? Int, id == 100 {
+                self.tools.append(kind)
+                if kind == "closeStream" {
+                    if self.confirmation.click(id, at: ProcessInfo.processInfo.systemUptime) { self.exits += 1 }
+                } else { self.confirmation.cancel() }
+                if kind == "hide", var prefs = self.panelModel["preferences"] as? JSONObject {
+                    prefs["virtual_gamepad_enabled"] = !(prefs["virtual_gamepad_enabled"] as? Bool ?? false)
+                    self.panelModel["preferences"] = prefs
+                }
+                self.panelModel["armed"] = self.confirmation.armed
+                self.pad.update(self.panelModel)
+            }
             if kind == "input", let payload = value as? JSONObject,
                let state = InputFilter.sanitize(payload["pressures"]) {
                 self.samples.append(state)
@@ -164,12 +206,13 @@ final class SurfaceQA {
         let prefs = Preferences()
         let model: JSONObject = ["preferences":prefs.json, "phase":"ready", "resetId":100,
                                  "keys":keys, "native":false, "lang":"zh"]
+        panelModel = model
         let visible = NSScreen.main?.visibleFrame ?? CGRect(x:0,y:0,width:1280,height:720)
         panel.present(in: CGRect(x:visible.minX + 15, y:visible.minY + 15, width:960, height:540))
         pad.update(model)
         await advance(450)
         boxes = await readLayout(pad.view)
-        ensure(boxes.count == 18, "All 16 controls plus two toolbar buttons are present")
+        ensure(boxes.count == 19, "All 16 controls plus three toolbar buttons are present")
         ensure(panel.isVisible && !panel.isKeyWindow && !panel.isMainWindow &&
                !panel.canBecomeKey && !panel.canBecomeMain && !panel.isOpaque &&
                panel.styleMask.contains(.nonactivatingPanel), "Transparent nonactivating panel")
@@ -187,7 +230,7 @@ final class SurfaceQA {
         await tap("DPad", secondary:true)
         await tap("RightStick")
         ensure(limited == true && samples.dropFirst(partialStart).allSatisfy { $0.isEmpty },
-               "Unbound controls cannot emit input or acquire a pin")
+               "Unbound controls cannot emit input")
         pad.update(model)
         await advance(120)
         let trace = ProcessInfo.processInfo.environment["XSC_TRACE_DRAG"] == "1"
@@ -250,20 +293,33 @@ final class SurfaceQA {
         }
         await advance(160)
         ensure(samples.dropFirst(first).filter { $0["X"] == 1 }.count == 12 && latest.isEmpty, "12 rapid mouse clicks")
+        let beforeRight = samples.count
         await tap("LeftTrigger", secondary:true)
         await tap("RightTrigger", secondary:true)
-        let startPulses = pulses
-        await advance(950)
-        ensure(latest == ["LeftTrigger":1, "RightTrigger":1] && pulses > startPulses, "Secondary clicks pin both triggers and renew the hold")
+        ensure(samples.dropFirst(beforeRight).allSatisfy { $0.isEmpty } && latest.isEmpty, "Right clicks neither latch nor emit any control")
+        let visibleBoxes = boxes
+        ensure((boxes["hide"]?[0] ?? 0) < (boxes["capture"]?[0] ?? 0) &&
+               (boxes["capture"]?[0] ?? 0) < (boxes["close"]?[0] ?? 0), "Toolbar order is eye, capture, close")
+        await tap("hide")
         boxes = await readLayout(pad.view)
-        await tap("release")
-        ensure(latest.isEmpty, "Release-all toolbar button clears both pins")
+        ensure(boxes.count == 3 && regions == 1 && boxes["hide"] == visibleBoxes["hide"], "Hidden gamepad keeps toolbar and releases all other hit regions")
+        await tap("capture")
+        ensure(tools.last == "capture" && latest.isEmpty, "Capture is available while controls are hidden")
+        await tap("hide")
         boxes = await readLayout(pad.view)
-        await tap("hold")
-        await tap("X"); await tap("A")
-        ensure(latest == ["X":1, "A":1], "Primary mouse can hold two buttons with Hold mode")
+        ensure(boxes.count == 19 && regions == 17 && boxes["hide"] == visibleBoxes["hide"], "Second eye click restores all 16 controls at the same coordinates")
+        await tap("close")
+        let armed = (try? await pad.view.evaluateJavaScript("document.querySelector('[data-pad-tool=close]').textContent")) as? String
+        ensure(exits == 0 && confirmation.armed && armed == "确认关闭", "One click only arms a clearly labeled confirmation")
+        ensure(await readLayout(pad.view)["close"] == visibleBoxes["close"], "Confirm target does not shift under the pointer")
+        await tap("capture")
+        ensure(!confirmation.armed && exits == 0, "Capture cancels pending close without sending input")
+        await tap("close"); await tap("close")
+        ensure(!confirmation.armed && exits == 1 && latest.isEmpty, "Two quick clicks confirm exactly one simulated disconnect")
+        await tap("A")
+        ensure(latest.isEmpty, "Toolbar actions leave following clicks neutral")
         pad.reset(); await advance(150)
-        ensure(latest.isEmpty, "Native reset clears Hold mode")
+        ensure(latest.isEmpty, "Native reset leaves the gamepad neutral")
         mouse(.leftMouseDown, "Y"); await advance(125)
         ensure(latest["Y"] == 1, "Mouse held, not a single tap")
         await advance(700)
@@ -273,7 +329,7 @@ final class SurfaceQA {
             panel.present(in: CGRect(x:visible.minX,y:visible.minY,width:CGFloat(w),height:CGFloat(h)))
             await advance(180)
             let placements = await readLayout(pad.view)
-            ensure(placements.count == 18 && placements.values.allSatisfy { r in
+            ensure(placements.count == 19 && placements.values.allSatisfy { r in
                 r[0]-r[2]/2 >= -1 && r[1]-r[3]/2 >= -1 && r[0]+r[2]/2 <= Double(w)+1 && r[1]+r[3]/2 <= Double(h)+1
             }, "WebKit resize \(w)×\(h)")
         }

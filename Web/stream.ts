@@ -1,6 +1,7 @@
 import type xStreamingPlayer from "xstreaming-player";
 import type { InputFrame } from "xstreaming-player/dist/Channel/Input";
 import type { Pressures } from "./lib/virtualKeyboard";
+import { copyVideoFrame, exitActions } from "./lib/streamTools";
 import { connectVirtualKeyboard } from "./lib/playerBridge";
 
 type Player = xStreamingPlayer;
@@ -39,7 +40,7 @@ function livePlayer(holder: HTMLElement): Player | undefined {
 }
 
 // This object stays in a private DevTools object group, never on window.
-// The helper can send only validated action strengths or request a release.
+// Only fixed operations on this player can be requested by the helper.
 export function openStream() {
   if (!isStream()) return null;
   const holder = document.getElementById("videoHolder");
@@ -48,6 +49,12 @@ export function openStream() {
   if (!player) return null;
   const channel = player.getChannelProcessor("input");
   let closed = false;
+  let frame = "";
+  let offset = 0;
+  let expiry = 0;
+  let stopping = false;
+  let normalStop: (() => void) | undefined;
+  const forgetFrame = () => { frame = ""; offset = 0; expiry = 0; };
   let heartbeat = performance.now();
   const attached = () => {
     try {
@@ -57,11 +64,12 @@ export function openStream() {
         player.getChannel("input")?.readyState === "open";
     } catch { return false; }
   };
-  const eligible = () => attached() && document.hasFocus() && !document.hidden &&
-    player._config?.input_legacykeyboard === true && !document.pointerLockElement &&
+  const usable = () => !stopping && attached() && document.hasFocus() && !document.hidden &&
+    !document.pointerLockElement &&
     !document.querySelector('[role="dialog"], [data-stream-menu], .loading') &&
     !document.activeElement?.closest('input, textarea, select, [role="textbox"], [contenteditable]:not([contenteditable="false"])');
 
+  const eligible = () => usable() && player._config?.input_legacykeyboard === true;
   const pad = connectVirtualKeyboard(player, {
     eligible, nativeState: () => (window as Window & { gpState?: InputFrame }).gpState,
   });
@@ -72,6 +80,8 @@ export function openStream() {
   function dispose() {
     if (closed) return;
     closed = true;
+    normalStop = undefined;
+    forgetFrame();
     clearInterval(timer);
     window.removeEventListener("blur", release);
     window.removeEventListener("pagehide", dispose);
@@ -90,17 +100,23 @@ export function openStream() {
   const timer = setInterval(() => {
     if (!attached() || !pad.mappingCurrent() || performance.now() - heartbeat > 1200) dispose();
     else if (!eligible()) release();
+    if (frame && (performance.now() > expiry || !usable())) forgetFrame();
   }, 120);
   return {
     status(holding = true) {
       if (!attached() || !pad.mappingCurrent() || performance.now() - heartbeat > 1200) { dispose(); return null; }
       heartbeat = performance.now();
       const ready = eligible();
+      if (document.getElementById("actionBar")) {
+        // The original page unmounts its action bar after five idle seconds.
+        // Retain only this connected player's normal callback until disposal.
+        normalStop = exitActions(holder, player).disconnect ?? normalStop;
+      }
       // The host repeats neutral state on every idle heartbeat. This covers
       // a lost release even if later status requests still get through.
       if (!ready || !holding) release();
       return {
-        ready, keys: pad.keys, native: player._gamepad_kernal === "Native",
+        ready, usable: usable(), keys: player._config.input_legacykeyboard === true ? pad.keys : {}, native: player._gamepad_kernal === "Native",
         locked: !!document.pointerLockElement, x: window.screenX,
         y: window.screenY + Math.max(0, window.outerHeight - window.innerHeight),
         width: window.innerWidth, height: window.innerHeight,
@@ -109,6 +125,34 @@ export function openStream() {
     apply(data: Pressures) {
       if (performance.now() - heartbeat > 1200) { dispose(); return false; }
       return pad.apply(data);
+    },
+    capture() {
+      forgetFrame();
+      if (!usable() || performance.now() - heartbeat > 1200) return 0;
+      try {
+        frame = copyVideoFrame(holder) ?? "";
+        expiry = performance.now() + 7500;
+        return frame.length;
+      } catch { forgetFrame(); return 0; }
+    },
+    nextFramePart() {
+      if (!frame || !usable() || performance.now() > expiry) { forgetFrame(); return ""; }
+      const part = frame.slice(offset, offset + 512 * 1024);
+      offset += part.length;
+      if (offset === frame.length) forgetFrame();
+      return part;
+    },
+    forgetFrame,
+    disconnect() {
+      if (!usable() || performance.now() - heartbeat > 1200) return false;
+      const actions = exitActions(holder, player);
+      const finish = actions.disconnect ?? normalStop ?? actions.leave;
+      if (!finish) return false;
+      stopping = true;
+      release();
+      forgetFrame();
+      try { finish(); return true; }
+      catch { stopping = false; return false; }
     },
     release, dispose,
   };

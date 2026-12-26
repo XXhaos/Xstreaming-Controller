@@ -6,6 +6,7 @@ struct StreamInfo: Equatable {
     var keys: [String: String] = [:]
     var native = false
     var ready: Bool { phase == "ready" }
+    var toolsAvailable: Bool { ready || phase == "unmapped" }
 }
 
 enum InputFilter {
@@ -31,12 +32,14 @@ enum InputFilter {
         return validated
     }
 
-    static func trustedStream(_ value: String) -> Bool {
+    static func trustedStream(_ value: String) -> Bool { route(value) == "stream" }
+    static func route(_ value: String) -> String? {
         // Never retain query strings, server addresses or account details.
-        guard let url = URLComponents(string: value), url.scheme == "app", url.host == ".",
-              url.user == nil, url.password == nil, url.port == nil else { return false }
-        return url.percentEncodedPath.range(of: #"^/(en|zh|zht|pt|jp)/stream/?$"#,
-                                            options: .regularExpression) != nil
+        guard value.hasPrefix("app://./"), let url = URLComponents(string: value),
+              url.scheme == "app", url.host == ".", url.user == nil, url.password == nil, url.port == nil,
+              url.percentEncodedPath.range(of: #"^/(en|zh|zht|pt|jp)/(stream|home|xcloud)/?$"#,
+                                           options: .regularExpression) != nil else { return nil }
+        return url.percentEncodedPath.split(separator: "/").last.map(String.init)
     }
 }
 
@@ -47,6 +50,14 @@ final class StreamLink {
     var onChange: ((StreamInfo) -> Void)?
     var onExit: (() -> Void)?
     private let bridge: String
+    private let homeBridge: String
+    private var targetID: String?
+    private var launchIntent: LaunchIntent?
+    private var quitIntent: QuitIntent?
+    private var choosing = false
+    var onIssue: ((String) -> Void)?
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    var sessionGeneration: Int { epoch }
     private var session: String?
     private var object: String?
     private var inFlight = false
@@ -61,14 +72,23 @@ final class StreamLink {
     private(set) var info = StreamInfo(phase: "starting")
     private static let scope = "xsc-stream-controller"
 
-    init(installation: Installation, script: String) throws {
+    init(installation: Installation, script: String, home: String) throws {
         pipe = try PrivatePipe(installation: installation)
         bridge = script
+        homeBridge = home
         pipe.onExit = { [weak self] in
             self?.timer?.invalidate()
             self?.closed = true
             self?.onExit?()
         }
+    }
+
+    func requestConsole() {
+        guard !closed, object == nil, session == nil, launchIntent == nil, quitIntent == nil else { return }
+        choosing = false
+        launchIntent = LaunchIntent(now: now, fromLibrary: info.phase == "waiting")
+        publish(StreamInfo(phase: "searching"))
+        nextProbe = 0
     }
 
     func start() {
@@ -92,9 +112,11 @@ final class StreamLink {
 
     private func tick() {
         guard !closed else { return }
-        if !foreground && info.ready { pause() }
+        if !foreground && info.toolsAvailable { pause() }
+        if launchIntent?.valid(at: now, foreground: foreground) == false { launchIntent = nil }
+        if let quitIntent, now >= quitIntent.until { stopFailed() }
         guard !inFlight else {
-            if ProcessInfo.processInfo.systemUptime - lastActivity > 0.75 && info.ready { pause() }
+            if ProcessInfo.processInfo.systemUptime - lastActivity > 0.75 && info.toolsAvailable { pause() }
             return
         }
         if object == nil {
@@ -117,7 +139,9 @@ final class StreamLink {
                 }
                 self.lastActivity = ProcessInfo.processInfo.systemUptime
                 let ready = (status["ready"] as? Bool == true) && self.foreground
-                let state = keys.isEmpty ? "unmapped" : ready ? "ready" : status["locked"] as? Bool == true ? "locked" : "paused"
+                let canUseTools = status["usable"] as? Bool == true && self.foreground
+                let state = ready && !keys.isEmpty ? "ready" : canUseTools ? "unmapped" :
+                    status["locked"] as? Bool == true ? "locked" : "paused"
                 self.publish(StreamInfo(phase: state, frame: box, keys: keys.filter { InputFilter.all.contains($0.key) },
                                         native: status["native"] as? Bool ?? false))
             }
@@ -139,20 +163,78 @@ final class StreamLink {
                 return
             }
             self.failures = 0
+            if self.quitIntent != nil {
+                self.inFlight = false
+                self.watchExit(targets)
+                return
+            }
             let pages = targets.filter {
                 $0["type"] as? String == "page" && InputFilter.trustedStream($0["url"] as? String ?? "")
             }
             guard pages.count == 1, let target = pages[0]["targetId"] as? String else {
-                self.inFlight = false
                 self.misses = 0
-                self.publish(StreamInfo(phase: "waiting"))
+                if self.launchIntent != nil {
+                    let local = targets.filter {
+                        $0["type"] as? String == "page" && ($0["url"] as? String)?.hasPrefix("app://./") == true
+                    }
+                    let route = InputFilter.route(local.first?["url"] as? String ?? "")
+                    let fromLibrary = self.launchIntent?.fromLibrary == true
+                    if local.count == 1, self.foreground, let id = local.first?["targetId"] as? String,
+                       route == "home" || (fromLibrary && route == "xcloud") {
+                        self.tryHome(id, pass: pass)
+                        return
+                    }
+                    if !pages.isEmpty || local.count > 1 || (route == "xcloud" && !fromLibrary) { self.launchIntent = nil }
+                }
+                self.inFlight = false
+                self.publish(StreamInfo(phase: self.launchIntent != nil ? "searching" : self.choosing ? "choosing" : "waiting"))
                 return
             }
+            self.launchIntent = nil
+            self.choosing = false
+            self.targetID = target
             self.publish(StreamInfo(phase: self.misses > 240 ? "unsupported" : "connecting"))
             self.pipe.request(.attach, ["targetId": target, "flatten": true]) { [weak self] response in
                 guard let self, self.epoch == pass, !self.closed else { return }
                 self.inFlight = false
                 if case .success(let result) = response { self.session = result["sessionId"] as? String }
+            }
+        }
+    }
+
+    private func tryHome(_ target: String, pass: Int) {
+        pipe.request(.attach, ["targetId": target, "flatten": true]) { [weak self] response in
+            guard let self else { return }
+            guard case .success(let result) = response, let token = result["sessionId"] as? String else {
+                self.inFlight = false
+                return
+            }
+            guard self.epoch == pass, !self.closed, self.foreground, let intent = self.launchIntent else {
+                self.pipe.request(.detach, ["sessionId": token])
+                self.inFlight = false
+                return
+            }
+            let allow = intent.allowConfigured(at: self.now) ? "true" : "false"
+            let move = intent.fromLibrary ? "true" : "false"
+            // Consume before dispatch. A missing reply can never duplicate a start.
+            self.launchIntent = nil
+            self.pipe.request(.open, ["expression": self.homeBridge + "(" + allow + "," + move + ")", "silent": true,
+                                      "returnByValue": true, "includeCommandLineAPI": false], session: token) { [weak self] packet in
+                guard let self else { return }
+                self.pipe.request(.detach, ["sessionId": token])
+                guard self.epoch == pass, !self.closed else { return }
+                self.inFlight = false
+                var pending = intent
+                guard case .success(let body) = packet, body["exceptionDetails"] == nil,
+                      let state = (body["result"] as? JSONObject)?["value"] as? String else { return }
+                if pending.retry(state, at: self.now), pending.valid(at: self.now, foreground: self.foreground) {
+                    self.launchIntent = pending
+                } else if state == "choose" {
+                    self.choosing = true
+                    self.publish(StreamInfo(phase: "choosing"))
+                } else if state == "started" {
+                    self.publish(StreamInfo(phase: "connecting"))
+                }
             }
         }
     }
@@ -194,6 +276,10 @@ final class StreamLink {
                 ? "function(){return this.status(false)}" : "function(){return this.status(true)}"
         case "apply": handler = "function(data){return this.apply(data)}"
         case "release": handler = "function(){this.release()}"
+        case "capture": handler = "function(){return this.capture()}"
+        case "nextFramePart": handler = "function(){return this.nextFramePart()}"
+        case "forgetFrame": handler = "function(){this.forgetFrame()}"
+        case "disconnect": handler = "function(){return this.disconnect()}"
         case "dispose": handler = "function(){this.dispose()}"
         default: return
         }
@@ -201,6 +287,76 @@ final class StreamLink {
                                   "returnByValue": true, "silent": true]
         if let data { params["arguments"] = [["value": data]] }
         pipe.request(.call, params, session: session, reply: reply)
+    }
+
+    @MainActor private func value(_ name: String, _ token: String, _ ref: String) async -> Any? {
+        await withCheckedContinuation { continuation in
+            call(name, session: token, object: ref) { response in
+                guard case .success(let packet) = response, packet["exceptionDetails"] == nil else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                continuation.resume(returning: (packet["result"] as? JSONObject)?["value"])
+            }
+        }
+    }
+
+    @MainActor func copyFrame(generation: Int, verified: () -> Bool) async -> Data? {
+        guard let session, let object, !closed, epoch == generation, info.toolsAvailable, foreground,
+              !Task.isCancelled, verified() else { return nil }
+        defer {
+            if !closed && epoch == generation { call("forgetFrame", session: session, object: object) }
+        }
+        guard let length = await value("capture", session, object) as? Int,
+              var frame = FrameBuffer(length: length) else { return nil }
+        let until = now + 7.5
+        while !frame.complete {
+            guard !closed, epoch == generation, now < until, info.toolsAvailable, foreground,
+                  !Task.isCancelled, verified(),
+                  let chunk = await value("nextFramePart", session, object) as? String,
+                  frame.append(chunk) else { return nil }
+        }
+        return epoch == generation && foreground && verified() ? frame.image : nil
+    }
+
+    func disconnectAndQuit() {
+        guard !closed, let session, let object, let targetID, quitIntent == nil,
+              foreground, info.toolsAvailable else { return }
+        release()
+        launchIntent = nil
+        epoch += 1
+        let pass = epoch
+        inFlight = true
+        publish(StreamInfo(phase: "stopping"))
+        call("disconnect", session: session, object: object) { [weak self] response in
+            guard let self, self.epoch == pass, !self.closed else { return }
+            self.detach()
+            guard case .success(let packet) = response,
+                  (packet["result"] as? JSONObject)?["value"] as? Bool == true else {
+                self.stopFailed()
+                return
+            }
+            self.quitIntent = QuitIntent(target: targetID, now: self.now)
+            self.nextProbe = 0
+        }
+    }
+
+    private func stopFailed() {
+        quitIntent = nil
+        publish(StreamInfo(phase: "waiting"))
+        onIssue?("disconnect")
+    }
+
+    private func watchExit(_ targets: [JSONObject]) {
+        switch quitIntent?.check(targets, at: now) {
+        case .terminate:
+            guard let app = pipe.application, app.processIdentifier == pipe.pid, app.terminate() else {
+                stopFailed()
+                return
+            }
+        case .cancel: stopFailed()
+        default: break
+        }
     }
 
     func send(_ data: [String: Double]) {
@@ -228,7 +384,7 @@ final class StreamLink {
 
     func pause() {
         release()
-        if info.ready { var next = info; next.phase = "paused"; publish(next) }
+        if info.toolsAvailable { var next = info; next.phase = "paused"; publish(next) }
     }
 
     private func detach() {
@@ -241,6 +397,7 @@ final class StreamLink {
         }
         object = nil
         session = nil
+        targetID = nil
         inFlight = false
     }
 

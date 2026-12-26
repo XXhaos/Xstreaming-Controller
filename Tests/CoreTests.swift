@@ -22,6 +22,61 @@ enum CoreTests {
                      "about:blank", "", "app://./zh/streaming"] {
             check(!InputFilter.trustedStream(text), "Reject unknown scheme, authority or path")
         }
+        for name in ["home", "xcloud", "stream"] {
+            check(InputFilter.route("app://./zh/" + name + "/?ignored=1") == name, "Match exact allowed route")
+            for root in ["https://./zh/", "app://unexpected/en/", "app://./fr/", "app://user@./en/"] {
+                check(InputFilter.route(root + name) == nil, "Reject nonlocal route")
+            }
+        }
+        var gate = CloseConfirmation()
+        check(!gate.click(1, at: 10) && gate.armed, "First click never closes")
+        check(gate.click(1, at: 12.99) && !gate.armed, "Second click before deadline")
+        check(!gate.click(1, at: 13) && !gate.click(1, at: 16), "Exact timeout cannot confirm")
+        check(!gate.click(2, at: 16.1), "Stale overlay cannot confirm")
+        gate.expire(at: 19.2)
+        check(!gate.armed && !gate.click(2, at: 19.3), "Expired click starts over")
+        gate.cancel()
+        check(!gate.click(2, at: 19.4), "Another action cancels confirmation")
+        var intent = LaunchIntent(now: 0)
+        check(intent.valid(at: 0, foreground: false), "Wait for first activation")
+        check(intent.valid(at: 1, foreground: true), "Recognize activation")
+        check(!intent.valid(at: 1.5, foreground: false), "Cancel on focus loss")
+        check(!intent.valid(at: 35, foreground: true), "Expired startup action")
+        check(intent.retry("configured", at: 1) && !intent.allowConfigured(at: 3.4), "Give upstream auto-connect priority")
+        check(intent.allowConfigured(at: 3.5) && intent.retry("wait", at: 4), "Bounded wait for console cards")
+        for answer in ["started", "choose", "cancel", "unknown"] { check(!intent.retry(answer, at: 1), "Never repeat a sent or ambiguous command") }
+        let records: (String, String) -> [JSONObject] = { route, id in
+            [["type": "page", "targetId": id, "url": "app://./zh/" + route]]
+        }
+        for route in ["home", "xcloud"] {
+            var stop = QuitIntent(target: "test", now: 0)
+            check(stop.check(records("stream", "test"), at: 1) == .wait, "Cannot quit before route changes")
+            check(stop.check(records(route, "test"), at: 2) == .wait, "Let the stop request drain")
+            check(stop.check(records(route, "test"), at: 3.55) == .terminate, "Exit only the same page")
+            check(stop.check(records(route, "test"), at: 4) == .wait, "Do not request termination twice")
+        }
+        for invalid in [records("settings", "test"), records("home", "other"), [], records("home", "test") + records("stream", "second")] {
+            var stop = QuitIntent(target: "test", now: 0)
+            check(stop.check(invalid, at: 2) == .cancel, "Never close ambiguous or unrelated pages")
+        }
+        var stop = QuitIntent(target: "test", now: 0)
+        _ = stop.check(records("home", "test"), at: 1)
+        check(stop.check(records("stream", "test"), at: 2) == .cancel, "Leave a new session running")
+        check(stop.check(records("home", "test"), at: 28) == .cancel, "No late termination after time limit")
+        for bad in [-4, 0, 1, 7, 53 * 1024 * 1024] {
+            check(FrameBuffer(length: bad) == nil, "Reject invalid frame size")
+        }
+        let image = Data((0..<(1300 * 1024)).map { UInt8($0 % 251) })
+        let encoded = image.base64EncodedString()
+        var frame = FrameBuffer(length: encoded.utf8.count)!
+        check(frame.image == nil && !frame.append("nope"), "Reject premature or short frames")
+        for start in stride(from: 0, to: encoded.utf8.count, by: FrameBuffer.part) {
+            let length = min(FrameBuffer.part, encoded.utf8.count - start)
+            check(frame.append(String(encoded.dropFirst(start).prefix(length))), "Decode complete part")
+        }
+        check(frame.complete && frame.image == image && !frame.append("AAAA"), "Exact multi-part frame and no excess bytes")
+        var corrupt = FrameBuffer(length: 4)!
+        check(!corrupt.append("!!!?") && !corrupt.complete, "Reject bad base64")
         check(InputFilter.all.count == 25, "Exactly 17 buttons and 8 signed axes")
         for action in InputFilter.all {
             check(InputFilter.sanitize([action: 1.0])?[action] == 1, "Pass " + action)
