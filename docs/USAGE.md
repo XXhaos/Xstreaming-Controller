@@ -2,6 +2,12 @@
 
 [返回首页](../README.md) · [安装与校验](releases/v1.1.0.md) · [输入隔离](../ARCHITECTURE.md)
 
+## 下载与升级
+
+在本仓库的 **Releases / 版本发布** 中选择 **v1.1.0**。Mac 安装包的文件名为 `XStreaming-Controller-1.1.0-universal.dmg`。可按[版本说明](releases/v1.1.0.md#安装与完整性)核对 SHA-256。
+
+先退出旧版控制器，再把磁盘映像里的 **XStreaming Controller** 拖入「应用程序」。如果已有同名控制器，选择替换。推出磁盘映像，从「应用程序」启动，避免从磁盘映像重复打开。旧版的手柄位置、大小、透明度和语言设置会保留。
+
 ## 打开与连接
 
 1. 确保原版 `XStreaming.app` 位于 `/Applications` 或 `~/Applications`。升级只替换 XStreaming Controller。

@@ -1,17 +1,25 @@
 # XStreaming Controller
 
-在 Mac 上用鼠标或触控板操作 Xbox。这个独立应用提供半透明虚拟手柄、原版应用启动入口和纯游戏画面截屏。只打开控制器会进入本地预览，不会连接 Xbox。
+用 Mac 的鼠标或触控板操作 Xbox。在原版 XStreaming 的串流画面上使用半透明手柄，按下「截屏」即可截取纯游戏画面。控制器独立安装，打开后先进入本地预览，不会连接 Xbox。
 
 **v1.1.0** · macOS 13 及以上 · Apple 芯片与 Intel 通用包 · 兼容目标为原版 XStreaming 1.13.0
 
 [版本说明](docs/releases/v1.1.0.md) · [使用指南](docs/USAGE.md) · [输入与隐私](ARCHITECTURE.md) · [测试报告](TEST-REPORT.md) · [修改记录](CHANGELOG.md)
 
+**下载**　打开本仓库的 **Releases / 版本发布 → v1.1.0**，选择 `XStreaming-Controller-1.1.0-universal.dmg`。正常安装只需这一个文件。[校验下载文件](docs/releases/v1.1.0.md#安装与完整性)
+
 ![控制器预览，顶部依次为眼睛、截屏和关闭，右上角为打开 XStreaming](docs/images/controller-preview.png)
 
-## 安装
+## 从 v1.0.0 升级
+
+退出旧控制器，把新版拖入「应用程序」并替换同名应用。原版 XStreaming、键盘映射和控制器布局均可保留。启动入口依旧是「打开 XStreaming」，进入原版后手动选择串流。
+
+原来的锁键功能已移除。顶部工具栏改为 **显示或隐藏、截屏、关闭**。收起手柄后，三个按钮仍在原位。仅截屏同步需要微信输入法，其他手柄功能不受影响。
+
+## 首次安装
 
 1. 保留 [XStreaming Desktop](https://github.com/Geocld/XStreamingDesktop/releases)，确认 `XStreaming.app` 位于系统或个人的「应用程序」文件夹。
-2. 打开 `XStreaming-Controller-1.1.0-universal.dmg`，把 **XStreaming Controller** 拖入 **Applications**，然后推出磁盘映像。升级时先退出旧版控制器，只替换同名控制器。
+2. 打开 `XStreaming-Controller-1.1.0-universal.dmg`，把 **XStreaming Controller** 拖入 **Applications**，然后推出磁盘映像。
 3. 在控制器的设置页试按 A 或拖动左右摇杆。预览不会发送游戏输入，截屏和关闭仅在真实串流中可用。
 
 本包使用本地临时签名，未获 Apple 公证。请核对[安装包校验值](docs/releases/v1.1.0.md)。若系统拦截，请核实来源并参阅 Apple 的[在 Mac 上安全地打开 App](https://support.apple.com/zh-cn/102445)，也可[从源码构建](docs/BUILD.md)。无需关闭 Gatekeeper 或 SIP。
@@ -30,7 +38,7 @@
 | 截屏 | 按下即取当前视频帧。「同步中」期间能继续玩，最多同时处理 3 张。完成后只提示一次。 |
 | 关闭 | 在 3 秒内点击两次。第一次显示「确认关闭」。第二次断开串流，确认返回原版列表后退出 XStreaming。Xbox 主机和控制器继续运行。 |
 
-请先启用微信输入法和跨设备复制粘贴。控制器在后台核实微信输入法已激活，再按顺序写入通用剪贴板，每张保留约 3 秒，随后恢复原输入源。不会保存图片文件。菜单栏手柄图标下的「最近截屏」可回看最近 5 次结果。手机是否收到请以手机端为准。详见[截屏流程与失败处理](docs/USAGE.md#微信输入法与截屏)。
+使用截屏前请启用微信输入法和跨设备复制粘贴。控制器在后台核实微信输入法已激活，再按顺序写入通用剪贴板，每张保留约 3 秒，随后恢复原输入源。不会保存图片文件。菜单栏手柄图标下的「最近截屏」可回看最近 5 次结果。手机是否收到请以手机端为准。详见[截屏流程与失败处理](docs/USAGE.md#微信输入法与截屏)。
 
 ## 手柄与输入
 
