@@ -104,6 +104,8 @@ footer { color:#9aa4ac; border-top:1px solid #ffffff14; padding-top:13px; margin
 @media(max-height:620px) { main { padding-top:14px; } .preferences { margin-top:12px; } .status { margin:8px 2px 12px; } .pref-title,.sliders { margin-bottom:12px; } footer { margin-top:12px; padding-top:10px; } }
 @media(max-width:640px) { .sliders { grid-template-columns:1fr; row-gap:12px; } h1 { font-size:17px; } main { padding:15px; } .segmented button { min-width:50px; padding:5px 10px; } }
 .vg-tools [data-pad-tool=capture] { width:88px; }
+.vg-tools [data-pad-tool=account] { width:151px; padding:4px 8px; }
+.vg-tools [data-pad-tool=account][aria-busy=true] { opacity:1; background:#123b30ed; color:#d4ffe1; border-color:#7deaa6a0; }
 .vg-tools [data-pad-tool=close] { width:84px; }
 .vg-tools button:not(:disabled):hover { background:#273b42ee; border-color:#ffffffa8; }
 .vg-tools [data-pad-tool=close][data-armed=true],.vg-tools [data-pad-tool=close][data-armed=true]:hover { background:#ffb6a8; border-color:#ffd5c7; color:#431a13; font-weight:650; opacity:1; text-shadow:none; }
@@ -114,5 +116,6 @@ footer { color:#9aa4ac; border-top:1px solid #ffffff14; padding-top:13px; margin
 @keyframes vg-turn { to { transform:rotate(360deg); } }
 @media(prefers-reduced-motion:reduce) { .vg-sync { animation:none; } }
 .vg-toast { z-index:7; position:absolute; top:48px; left:50%; transform:translateX(-50%); width:max-content; max-width:82%; pointer-events:none; border-radius:12px; border:1px solid #ffffff30; padding:8px 14px; background:#101719ee; color:#f4f8f6; font-size:13px; line-height:1.5; text-align:center; box-shadow:0 4px 20px #0002; }
+@media(max-width:400px) { .vg-tools [data-pad-tool=account] { width:36px; padding:3px; } .vg-tools [data-pad-tool=account]>span:last-child { display:none; } }
 @media(max-width:340px) { .vg-tools { gap:4px; } .vg-tools [data-pad-tool] { padding:3px; gap:3px; } .vg-tools [data-pad-tool=capture],.vg-tools [data-pad-tool=close] { width:74px; } }
-@media(max-width:200px) { .vg-tools { transform:translateX(-50%) scale(.78); transform-origin:top center; } }
+@media(max-width:246px) { .vg-tools { transform:translateX(-50%) scale(.68); transform-origin:top center; } }

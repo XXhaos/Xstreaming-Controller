@@ -15,7 +15,8 @@ final class FakePlayer {
     let processIdentifier: pid_t
     var exits = 0
     init(_ pid: pid_t) { processIdentifier = pid }
-    func terminate() -> Bool { exits += 1; return true }
+    var acceptsExit = true
+    func terminate() -> Bool { exits += 1; return acceptsExit }
 }
 
 final class PrivatePipe {
@@ -26,10 +27,18 @@ final class PrivatePipe {
     var installation: Installation
     let application: FakePlayer?
     var route = "home"
+    var pageID = "fixture"
+    var query = "?serverid=alpha"
+    var initialMisses = 0
+    var loading = false
+    var blocked = false
+    var secondPage = false
     var scans = 0, attachments = 0, scripts = 0, exits = 0, captures = 0, forget = 0, chunkReads = 0
     var seenIDs = Set<Int>()
     var acceptsClose = true
     var controls = true
+    var startAnswer = "started"
+    var starts = 0
     var playback = true
     var bytes = Data()
     var remaining = Data()
@@ -48,7 +57,10 @@ final class PrivatePipe {
         switch command {
         case .targets:
             scans += 1
-            reply(.success(["targetInfos":[["type":"page", "targetId":"fixture", "url":"app://./en/" + route + "/"]]]))
+            let suffix = route == "stream" ? query : ""
+            var pages = [["type":"page", "targetId":pageID, "url":"app://./en/" + route + "/" + suffix]]
+            if secondPage { pages.append(["type":"page","targetId":"other","url":"app://./zh/home/"]) }
+            reply(.success(["targetInfos":pages]))
         case .attach:
             attachments += 1
             reply(.success(["sessionId": "local-test"]))
@@ -56,7 +68,11 @@ final class PrivatePipe {
             guard let code = params["expression"] as? String, session == "local-test" else { fatalError("bad fixture request") }
             scripts += 1
             if code == "fixtureStream", route == "stream" {
+                if initialMisses > 0 { initialMisses -= 1; answer(NSNull()); return }
                 reply(.success(["result": ["objectId":"player-object"]]))
+            } else if code.hasPrefix("fixtureStart("), route == "home" {
+                starts += 1
+                answer(startAnswer)
             } else { reply(.failure(.timedOut)) }
         case .call:
             let command = params["functionDeclaration"] as? String ?? ""
@@ -64,7 +80,9 @@ final class PrivatePipe {
             if command.contains("this.status") {
                 if holdStatus { deferred = reply; return }
                 if !playback { answer(NSNull()); return }
-                answer(["ready":controls, "usable":true, "keys":controls ? ["A":"virtual"] : [:],
+                let clear = !loading && !blocked
+                answer(["ready":controls && clear, "usable":clear, "keys":controls ? ["A":"virtual"] : [:],
+                        "ownerStop":loading ? "loading" : blocked ? "blocked" : "ready",
                         "x":0.0, "y":0.0, "width":1024.0, "height":640.0] as JSONObject)
             } else if command.contains("this.capture(id)") {
                 guard params["awaitPromise"] as? Bool == true,
@@ -81,7 +99,8 @@ final class PrivatePipe {
                 answer(content)
             } else if command.contains("this.forgetFrame(id)") {
                 forget += 1; remaining.removeAll(); answer(true)
-            } else if command.contains("this.disconnect()") {
+            } else if command.contains("this.disconnect()") || command.contains("this.disconnect(true)") {
+                guard !loading, !blocked else { fatalError("disconnect sent while obstructed") }
                 exits += 1
                 if acceptsClose { route = "home" }
                 answer(acceptsClose)
@@ -167,5 +186,150 @@ final class PrivatePipe {
         refusal.disconnectAndQuit()
         require(await wait(1) { issue } && refusal.pipe.application?.exits == 0, "failed disconnect never quits the player")
         refusal.close()
+        // A real cold start can take many probe cycles. The transport is
+        // attached again every four misses on exactly the same renderer.
+        let pending = try instance()
+        pending.pipe.route = "stream"
+        pending.pipe.installation.active = false
+        pending.pipe.initialMisses = 8
+        pending.pipe.loading = true
+        pending.start()
+        let receipt = pending.stopGeneration, transportEpoch = pending.sessionGeneration
+        var acknowledgments = [StreamLink.StopResult]()
+        let request = Task { @MainActor in
+            await pending.stopForOwner(generation: receipt, authorized: { true }) { acknowledgments.append($0) }
+        }
+        require(await wait(8) { pending.info.ownerStop == .loading }, "connecting request survives multiple transport re-attachments")
+        require(pending.sessionGeneration >= transportEpoch + 2 && pending.stopGeneration == receipt &&
+                pending.pipe.exits == 0 && acknowledgments.isEmpty, "transport changes do not invalidate the same loading console")
+        try await Task.sleep(nanoseconds: 320_000_000)
+        require(pending.pipe.exits == 0 && acknowledgments.isEmpty, "no premature callback during the first paused heartbeat")
+        pending.pipe.loading = false
+        await request.value
+        require(pending.pipe.exits == 1 && pending.pipe.starts == 0 && !pending.foreground &&
+                acknowledgments.isEmpty, "one background disconnect after the loading curtain clears")
+        require(await wait(4) { pending.pipe.application?.exits == 1 } && acknowledgments.isEmpty,
+                "pending stop still requires a stable list and an actual child exit")
+        pending.pipe.onExit?()
+        require(acknowledgments == [.disconnected], "pending command completes once on exit")
+        for mode in ["selection", "target", "ambiguous", "left", "expired", "canceled", "replacedPlayer", "blocked"] {
+            let delayed = try instance()
+            let p = delayed.pipe
+            p.route = "stream"
+            let live = ["replacedPlayer", "blocked"].contains(mode)
+            p.initialMisses = live ? 0 : 12
+            p.loading = mode == "replacedPlayer"
+            p.blocked = mode == "blocked"
+            delayed.start()
+            let initialGeneration = delayed.stopGeneration
+            if live { require(await wait(2) { delayed.info.phase == "paused" }, "prepared paused player: " + mode) }
+            var permitted = true, replies = [StreamLink.StopResult]()
+            let operation = Task { @MainActor in
+                await delayed.stopForOwner(generation: initialGeneration, timeout: mode == "expired" ? 0.15 : 5,
+                                           authorized: { permitted }) { replies.append($0) }
+            }
+            try await Task.sleep(nanoseconds: 140_000_000)
+            switch mode {
+            case "selection": p.query = "?serverid=beta"
+            case "target": p.pageID = "other"
+            case "ambiguous": p.secondPage = true
+            case "left": p.route = "home"
+            case "canceled": permitted = false
+            case "replacedPlayer": p.playback = false
+            default: break
+            }
+            await operation.value
+            require(replies == [.unconfirmed] && p.exits == 0 && p.application?.exits == 0 && p.starts == 0,
+                    "no deferred action after a changed or invalid request: " + mode)
+            if ["selection", "target", "ambiguous", "left", "replacedPlayer"].contains(mode) {
+                require(initialGeneration != delayed.stopGeneration, "invalidate the original owner request: " + mode)
+            }
+            delayed.close()
+        }
+        let abandoned = try instance()
+        abandoned.pipe.route = "stream"
+        abandoned.start()
+        require(await wait(2) { abandoned.info.ready }, "prepare owner cancellation during exit")
+        var valid = true, canceledExit = [StreamLink.StopResult]()
+        await abandoned.stopForOwner(generation: abandoned.stopGeneration, authorized: { valid }) { canceledExit.append($0) }
+        valid = false
+        require(await wait(1) { canceledExit == [.unconfirmed] } && abandoned.pipe.exits == 1 &&
+                abandoned.pipe.application?.exits == 0, "a departed owner cannot cause a late app exit")
+        abandoned.close()
+        for route in ["stream","home","xcloud"] {
+            let managed = try instance()
+            let transport = managed.pipe
+            transport.route = route
+            managed.start()
+            require(await wait(2) { managed.info.phase == (route == "stream" ? "ready" : "waiting") }, "managed " + route)
+            transport.installation.active = false
+            managed.pause()
+            var reports = [StreamLink.StopResult]()
+            await managed.stopForOwner(generation: managed.stopGeneration, authorized: { true }) { reports.append($0) }
+            var duplicate: StreamLink.StopResult?
+            await managed.stopForOwner(generation: managed.stopGeneration, authorized: { true }) { duplicate = $0 }
+            require(duplicate == .unconfirmed && reports.isEmpty, "duplicate request does not start a second shutdown")
+            require(await wait(4) { transport.application?.exits == 1 } && reports.isEmpty &&
+                    transport.exits == (route == "stream" ? 1 : 0) && transport.starts == 0,
+                    "wait for child exit after stable list without launch or activation: " + route)
+            transport.onExit?()
+            transport.onExit?()
+            require(reports == [route == "stream" ? .disconnected : .quitFromList], "one acknowledgment only after exit: " + route)
+        }
+        for mode in ["replaced","switched","ambiguous","refused","exitDenied","unexpectedExit","newStream","otherPage"] {
+            let child = try instance()
+            let transport = child.pipe
+            transport.route = mode == "otherPage" ? "settings" : "stream"
+            child.start()
+            require(await wait(2) { child.info.phase == (mode == "otherPage" ? "waiting" : "ready") }, "prepare refusal: " + mode)
+            if mode == "replaced" { transport.pageID = "new" }
+            if mode == "switched" { transport.query = "?serverid=beta" }
+            if mode == "ambiguous" { transport.secondPage = true }
+            if mode == "refused" { transport.acceptsClose = false }
+            if mode == "exitDenied" { transport.application?.acceptsExit = false }
+            var reports = [StreamLink.StopResult]()
+            await child.stopForOwner(generation: child.stopGeneration, authorized: { true }) { reports.append($0) }
+            if mode == "unexpectedExit" { transport.onExit?() }
+            if mode == "newStream" {
+                let first = transport.scans
+                require(await wait(2) { transport.scans > first }, "first exit observation")
+                transport.route = "stream"
+            }
+            require(await wait(4) { reports == [.unconfirmed] } &&
+                    transport.application?.exits == (mode == "exitDenied" ? 1 : 0) && transport.starts == 0,
+                    "never claim closure without a verified exit: " + mode)
+            if ["replaced","switched","ambiguous","otherPage"].contains(mode) {
+                require(transport.exits == 0, "no disconnect on unrelated page: " + mode)
+            }
+            child.close()
+        }
+        let one = try instance()
+        one.requestSignInStart(script:"fixtureStart", authorized:{ true })
+        one.start()
+        require(await wait(2) { one.pipe.scans >= 3 } && one.pipe.starts == 1, "one command makes at most one accepted start attempt")
+        one.pipe.route = "stream"
+        require(await wait(2) { one.info.ready } && !one.startingConsole, "stream arrival consumes start intent")
+        one.close()
+        for route in ["home","xcloud"] {
+            let blocked = try instance()
+            blocked.pipe.route = route
+            blocked.pipe.startAnswer = "choose"
+            blocked.requestSignInStart(script:"fixtureStart", authorized:{ true })
+            blocked.start()
+            require(await wait(2) { blocked.startIssue != nil } &&
+                (route == "home" ? blocked.startIssue == .ambiguous : blocked.startIssue == .cloud && blocked.pipe.scripts == 0),
+                "refuse ambiguous console or cloud library: " + route)
+            blocked.close()
+        }
+        let staleIntent = try instance()
+        staleIntent.requestSignInStart(script:"fixtureStart", authorized:{ false })
+        staleIntent.start()
+        require(await wait(2) { staleIntent.pipe.scans >= 2 } && staleIntent.pipe.attachments == 0, "canceled bot cannot attach to home")
+        staleIntent.close()
+        var intent = SignInStart(script:"test", deadline:108, authorized:{ true })
+        intent.received("configured", now:100)
+        require(!intent.allowConfigured(102.49) && intent.allowConfigured(102.5) && !intent.current(108), "bounded preference grace period")
+        intent.received(nil,now:103)
+        require(!intent.current(104) && intent.issue == .failed, "unacknowledged launch cannot be retried")
     }
 }

@@ -1,10 +1,13 @@
 import AppKit
 
 struct StreamInfo: Equatable {
+    enum OwnerStop: String { case loading, ready, blocked }
     var phase: String
     var frame = CGRect.zero
     var keys: [String: String] = [:]
     var native = false
+    var console = false
+    var ownerStop: OwnerStop = .blocked
     var ready: Bool { phase == "ready" }
     var toolsAvailable: Bool { ready || phase == "unmapped" }
 }
@@ -52,6 +55,23 @@ final class StreamLink {
     private let bridge: String
     private var targetID: String?
     private var quitIntent: QuitIntent?
+    // Re-attaching to a still-loading renderer rotates the transport epoch,
+    // not the managed window or console selected by this stop request.
+    private var stopPage: QuitIntent.Page?
+    private(set) var stopGeneration = 0
+    private var stopAuthorized: (() -> Bool)?
+    enum StopResult { case disconnected, quitFromList, unconfirmed }
+    private var stopReply: ((StopResult) -> Void)?
+    private var signInStart: SignInStart?
+    var startIssue: SignInStart.Issue? { signInStart?.issue }
+    var startingConsole: Bool { signInStart != nil }
+    func requestSignInStart(script: String, authorized: @escaping () -> Bool) {
+        guard signInStart == nil, !closed, quitIntent == nil, session == nil, object == nil,
+              !info.toolsAvailable, !script.isEmpty else { return }
+        signInStart = SignInStart(script:script, deadline:now + 42, authorized:authorized)
+        nextProbe = 0
+    }
+    func cancelSignInStart() { signInStart = nil }
     var onIssue: ((String) -> Void)?
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     var sessionGeneration: Int { epoch }
@@ -74,9 +94,15 @@ final class StreamLink {
         pipe = try PrivatePipe(installation: installation)
         bridge = script
         pipe.onExit = { [weak self] in
-            self?.timer?.invalidate()
-            self?.closed = true
-            self?.onExit?()
+            guard let self else { return }
+            self.timer?.invalidate()
+            self.closed = true
+            // A successful terminate() only submits a request. Acknowledge
+            // the bot after the watched child actually exits.
+            if let intent = self.quitIntent, intent.requested {
+                self.completeStop(intent.fromList ? .quitFromList : .disconnected)
+            } else { self.completeStop(.unconfirmed) }
+            self.onExit?()
         }
     }
 
@@ -102,7 +128,10 @@ final class StreamLink {
     private func tick() {
         guard !closed else { return }
         if !foreground && info.toolsAvailable { pause() }
-        if let quitIntent, now >= quitIntent.until { stopFailed() }
+        if let quitIntent, now >= quitIntent.until || (!quitIntent.requested && stopAuthorized?() == false) {
+            stopFailed()
+            return
+        }
         guard !inFlight else {
             if ProcessInfo.processInfo.systemUptime - lastActivity > 0.75 && info.toolsAvailable { pause() }
             return
@@ -130,8 +159,10 @@ final class StreamLink {
                 let canUseTools = status["usable"] as? Bool == true && self.foreground
                 let state = ready && !keys.isEmpty ? "ready" : canUseTools ? "unmapped" :
                     status["locked"] as? Bool == true ? "locked" : "paused"
+                let ownerStop = StreamInfo.OwnerStop(rawValue: status["ownerStop"] as? String ?? "") ?? .blocked
                 self.publish(StreamInfo(phase: state, frame: box, keys: keys.filter { InputFilter.all.contains($0.key) },
-                                        native: status["native"] as? Bool ?? false))
+                                        native: status["native"] as? Bool ?? false, console: status["console"] as? Bool ?? false,
+                                        ownerStop: ownerStop))
             }
         } else if let session {
             probe(session: session, pass: pass)
@@ -156,21 +187,75 @@ final class StreamLink {
                 self.watchExit(targets)
                 return
             }
+            let page = QuitIntent.localPage(targets)
+            if self.stopPage != page {
+                if self.info.phase != "starting" || self.stopPage != nil { self.stopGeneration += 1 }
+                self.stopPage = page
+            }
             let pages = targets.filter {
                 $0["type"] as? String == "page" && InputFilter.trustedStream($0["url"] as? String ?? "")
             }
+            if let intent = self.signInStart, intent.current(self.now), pages.isEmpty {
+                let local = targets.filter {
+                    $0["type"] as? String == "page" && ($0["url"] as? String)?.hasPrefix("app://./") == true
+                }
+                if local.count > 1 { self.signInStart?.issue = .ambiguous }
+                if local.count == 1, let page = local.first, let target = page["targetId"] as? String {
+                    switch InputFilter.route(page["url"] as? String ?? "") {
+                    case "xcloud": self.signInStart?.issue = .cloud
+                    case "home" where self.foreground:
+                        self.trySignInStart(target, intent:intent, pass:pass)
+                        return
+                    default: break
+                    }
+                }
+            } else if pages.count > 1 { self.signInStart?.issue = .ambiguous }
             guard pages.count == 1, let target = pages[0]["targetId"] as? String else {
                 self.misses = 0
                 self.inFlight = false
                 self.publish(StreamInfo(phase: "waiting"))
                 return
             }
+            self.signInStart = nil
             self.targetID = target
             self.publish(StreamInfo(phase: self.misses > 240 ? "unsupported" : "connecting"))
             self.pipe.request(.attach, ["targetId": target, "flatten": true]) { [weak self] response in
                 guard let self, self.epoch == pass, !self.closed else { return }
                 self.inFlight = false
                 if case .success(let result) = response { self.session = result["sessionId"] as? String }
+            }
+        }
+    }
+
+    private func trySignInStart(_ target: String, intent: SignInStart, pass: Int) {
+        pipe.request(.attach, ["targetId":target,"flatten":true]) { [weak self] response in
+            guard let self else { return }
+            guard case .success(let data) = response, let token = data["sessionId"] as? String else {
+                self.inFlight = false
+                return
+            }
+            guard self.epoch == pass, !self.closed, self.foreground, self.signInStart?.id == intent.id,
+                  intent.current(self.now) else {
+                self.pipe.request(.detach,["sessionId":token])
+                self.inFlight = false
+                return
+            }
+            // Consume before dispatch. Missing or ambiguous replies must never
+            // retrigger an already-started connection.
+            self.signInStart?.sent = true
+            let flag = intent.allowConfigured(self.now) ? "true" : "false"
+            self.pipe.request(.open, ["expression":intent.script + "(" + flag + ")", "silent":true,
+                "returnByValue":true, "includeCommandLineAPI":false], session:token) { [weak self] result in
+                guard let self else { return }
+                self.pipe.request(.detach,["sessionId":token])
+                guard self.epoch == pass else { return }
+                self.inFlight = false
+                guard self.signInStart?.id == intent.id else { return }
+                var answer: String?
+                if case .success(let packet) = result, packet["exceptionDetails"] == nil {
+                    answer = (packet["result"] as? JSONObject)?["value"] as? String
+                }
+                self.signInStart?.received(answer, now:self.now)
             }
         }
     }
@@ -203,7 +288,7 @@ final class StreamLink {
         return CGRect(x: x, y: primary.frame.maxY - y - height, width: width, height: height)
     }
 
-    private func call(_ name: String, session: String, object: String, data: [String: Double]? = nil, frameID: Int? = nil,
+    private func call(_ name: String, session: String, object: String, data: [String: Double]? = nil, frameID: Int? = nil, step: GuideStep? = nil, row: Int = 0,
                       reply: @escaping PrivatePipe.Reply = { _ in }) {
         let handler: String
         switch name {
@@ -215,21 +300,28 @@ final class StreamLink {
         case "capture": handler = "function(id){return this.capture(id)}"
         case "nextFramePart": handler = "function(id){return this.nextFramePart(id)}"
         case "forgetFrame": handler = "function(id){this.forgetFrame(id)}"
+        case "beginAccount": handler = "function(id){return this.beginAccount(id)}"
+        case "accountValid": handler = "function(id){return this.accountValid(id)}"
+        case "accountFrame": handler = "function(id){return this.accountFrame(id)}"
+        case "accountStep": handler = "function(id,key,y){return this.accountStep(id,key,y)}"
+        case "endAccount": handler = "function(id){this.endAccount(id)}"
         case "disconnect": handler = "function(){return this.disconnect()}"
+        case "ownerDisconnect": handler = "function(){return this.disconnect(true)}"
         case "dispose": handler = "function(){this.dispose()}"
         default: return
         }
         var params: JSONObject = ["objectId": object, "functionDeclaration": handler,
                                   "returnByValue": true, "silent": true]
-        if name == "capture" { params["awaitPromise"] = true }
+        if ["capture", "beginAccount", "accountStep", "accountValid"].contains(name) { params["awaitPromise"] = true }
         if let frameID { params["arguments"] = [["value": frameID]] }
+        if let frameID, let step { params["arguments"] = [["value": frameID], ["value": step.rawValue], ["value": row]] }
         if let data { params["arguments"] = [["value": data]] }
         pipe.request(.call, params, session: session, reply: reply)
     }
 
-    @MainActor private func value(_ name: String, _ token: String, _ ref: String, _ frameID: Int) async -> Any? {
+    @MainActor private func value(_ name: String, _ token: String, _ ref: String, _ frameID: Int, step: GuideStep? = nil, row: Int = 0) async -> Any? {
         await withCheckedContinuation { continuation in
-            call(name, session: token, object: ref, frameID: frameID) { response in
+            call(name, session: token, object: ref, frameID: frameID, step: step, row: row) { response in
                 guard case .success(let packet) = response, packet["exceptionDetails"] == nil else {
                     continuation.resume(returning: nil)
                     return
@@ -262,29 +354,143 @@ final class StreamLink {
         return current() ? frame.image : nil
     }
 
+    @MainActor private func accountCall(_ name: String, id: Int, generation: Int, step: GuideStep? = nil, row: Int = 0) async -> Any? {
+        func safe() -> Bool {
+            !closed && !Task.isCancelled && epoch == generation && info.console && foreground &&
+                info.ready && pressure.isEmpty && now - lastActivity < 0.7
+        }
+        guard safe(), let session, let object else { return nil }
+        let result = await value(name, session, object, id, step: step, row: row)
+        return safe() ? result : nil
+    }
+
+    @MainActor func beginAccount(_ id: Int, _ generation: Int) async -> AccountStart {
+        let answer = await accountCall("beginAccount", id: id, generation: generation)
+        if answer as? String == "wait" { return .waiting }
+        return answer as? Bool == true ? .ready : .rejected
+    }
+
+    @MainActor func accountValid(_ id: Int, _ generation: Int) async -> Bool {
+        await accountCall("accountValid", id: id, generation: generation) as? Bool == true
+    }
+
+    @MainActor func accountFrame(_ id: Int, _ generation: Int) async -> Data? {
+        guard let data = await accountCall("accountFrame", id: id, generation: generation) as? String,
+              data.utf8.count <= 1_700_000 else { return nil }
+        return Data(base64Encoded: data)
+    }
+
+    @MainActor func accountStep(_ step: GuideStep, _ id: Int, _ generation: Int, row: Int = 0) async -> StepResult {
+        guard step == .select ? (85...680).contains(row) : row == 0 else { return .stopped }
+        let reply = await accountCall("accountStep", id: id, generation: generation, step: step, row: row)
+        if reply as? String == "refresh" { return .refresh }
+        return reply as? Bool == true ? .sent : .stopped
+    }
+
+    func endAccount(_ id: Int, _ generation: Int) {
+        if !closed, epoch == generation, let session, let object {
+            call("endAccount", session: session, object: object, frameID: id)
+        }
+    }
+
+    /// Keep the owner's request bound to the same managed stream across
+    /// initial probes. Never retry the actual disconnect or wait out a dialog.
+    @MainActor func stopForOwner(generation: Int, timeout: TimeInterval = 27,
+                                 authorized: @escaping () -> Bool, reply: @escaping (StopResult) -> Void) async {
+        let until = now + timeout
+        while !closed && !Task.isCancelled && now < until && stopGeneration == generation && authorized() {
+            switch info.phase {
+            case "starting", "connecting": break
+            case "paused" where info.ownerStop == .loading: break
+            case "waiting", "ready", "unmapped", "paused":
+                beginStop(authorized: authorized, ownerReply: reply)
+                return
+            default: reply(.unconfirmed); return
+            }
+            do { try await Task.sleep(nanoseconds: 100_000_000) }
+            catch { break }
+        }
+        reply(.unconfirmed)
+    }
+
+    /// Both entry points use the same normal disconnect callback, stable
+    /// route check and verified child termination. An owner request may also
+    /// close a managed app already sitting on its home or cloud list.
     func disconnectAndQuit() {
-        guard !closed, let session, let object, let targetID, quitIntent == nil,
-              foreground, info.toolsAvailable else { return }
+        beginStop(authorized: { true }, ownerReply: nil)
+    }
+
+    private func beginStop(authorized: @escaping () -> Bool, ownerReply: ((StopResult) -> Void)?) {
+        let remote = ownerReply != nil
+        guard !closed, quitIntent == nil, info.phase != "stopping", pipe.application != nil, authorized() else {
+            ownerReply?(.unconfirmed); return
+        }
+        let fromList = remote && info.phase == "waiting" && session == nil && object == nil &&
+            (stopPage?.route == "home" || stopPage?.route == "xcloud")
+        if remote && !fromList && (stopPage?.route != "stream" || info.ownerStop != .ready) {
+            ownerReply?(.unconfirmed); return
+        }
+        guard fromList || (session != nil && object != nil && targetID != nil &&
+            ((foreground && info.toolsAvailable) || (remote && (info.toolsAvailable || info.phase == "paused")))) else {
+            ownerReply?(.unconfirmed); return
+        }
+        cancelSignInStart()
+        stopReply = ownerReply
+        stopAuthorized = remote ? authorized : nil
         release()
         epoch += 1
         let pass = epoch
         inFlight = true
         publish(StreamInfo(phase: "stopping"))
-        call("disconnect", session: session, object: object) { [weak self] response in
+        guard remote else { disconnectPlayer(pass, remote:false); return }
+        // A private command must not act on a stale page or an unmanaged
+        // window. Re-check the live target before any irreversible action.
+        pipe.request(.targets, ["filter": [["type": "page"], ["exclude": true]]]) { [weak self] response in
+            guard let self, self.epoch == pass, !self.closed else { return }
+            guard authorized(), case .success(let data) = response, let pages = data["targetInfos"] as? [JSONObject],
+                  let page = QuitIntent.localPage(pages), page == self.stopPage else { self.stopFailed(); return }
+            if fromList {
+                guard page.route == "home" || page.route == "xcloud" else { self.stopFailed(); return }
+                self.inFlight = false
+                self.quitIntent = QuitIntent(target:page.id, now:self.now, fromList:true)
+                self.watchExit(pages)
+                self.nextProbe = 0
+                return
+            }
+            guard page.route == "stream", self.targetID == page.id else { self.stopFailed(); return }
+            self.disconnectPlayer(pass, remote:true)
+        }
+    }
+
+    private func disconnectPlayer(_ pass: Int, remote: Bool) {
+        guard let session, let object, let targetID else { stopFailed(); return }
+        call(remote ? "ownerDisconnect" : "disconnect", session: session, object: object) { [weak self] response in
             guard let self, self.epoch == pass, !self.closed else { return }
             self.detach()
             guard case .success(let packet) = response,
+                  packet["exceptionDetails"] == nil,
                   (packet["result"] as? JSONObject)?["value"] as? Bool == true else {
                 self.stopFailed()
                 return
             }
-            self.quitIntent = QuitIntent(target: targetID, now: self.now)
+            self.quitIntent = QuitIntent(target: targetID, now: self.now, original: self.stopPage)
             self.nextProbe = 0
         }
     }
 
+    private func completeStop(_ result: StopResult) {
+        let reply = stopReply
+        stopReply = nil
+        stopAuthorized = nil
+        reply?(result)
+    }
+
     private func stopFailed() {
+        // Abandon any preflight or watch reply outstanding for this command.
+        // A fresh discovery is required before this window can be used again.
+        detach()
         quitIntent = nil
+        completeStop(.unconfirmed)
         publish(StreamInfo(phase: "waiting"))
         onIssue?("disconnect")
     }
@@ -292,7 +498,8 @@ final class StreamLink {
     private func watchExit(_ targets: [JSONObject]) {
         switch quitIntent?.check(targets, at: now) {
         case .terminate:
-            guard let app = pipe.application, app.processIdentifier == pipe.pid, app.terminate() else {
+            guard stopAuthorized?() != false, let app = pipe.application, app.processIdentifier == pipe.pid,
+                  app.terminate() else {
                 stopFailed()
                 return
             }
@@ -330,6 +537,8 @@ final class StreamLink {
     }
 
     private func detach() {
+        cancelSignInStart()
+        if object != nil { stopGeneration += 1 }
         epoch += 1
         release()
         if let session {
@@ -346,6 +555,7 @@ final class StreamLink {
     func close() {
         guard !closed else { return }
         closed = true
+        completeStop(.unconfirmed)
         timer?.invalidate()
         detach()
         pipe.shutdown(flush: true)

@@ -21,12 +21,23 @@ import WebKit
     private var confirmation = CloseConfirmation()
     private var batchCount = 0
     private var batchFailure: CaptureResult?
+    private var accountTask: Task<Void, Never>?
+    private var accountStage: AccountShortcut.Stage?
+    private var accountID = 0
+    private var accountGeneration = 0
+    private var floorp: FloorpLink?
+    private var floorpTask: Task<Void, Never>?
+    private var checkingFloorp = false
+    private var checkingStop = false
+    private var stopCaller: FloorpLink?
+    private var showOnFailedPairing = false
+    private var floorpNavigating = false
     private var captureEpoch = 0
     // Diagnostic only. No image, app state or input-source identifier is kept.
     private var recentCaptures: [(at: Date, result: CaptureResult)] = []
     private var notice = ""
     private var noticeGeneration = 0
-    private lazy var screenshots = CaptureCoordinator(sources: SystemSources(), clipboard: PasteboardImages(),
+    private lazy var screenshots = CaptureCoordinator(sources: SystemSources(), clipboard: TransferPasteboard(),
                                                       guardian: InputRestorer())
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
@@ -65,6 +76,10 @@ import WebKit
         window.center()
         window.setFrameAutosaveName("ControllerSettings")
         panel = GamepadPanel(content: padPage.view)
+        panel.codeCleared = { [weak self] in
+            guard let self, !self.ending else { return }
+            self.padPage.update(self.model())
+        }
         settingsPage.message = { [weak self] type, data in self?.settingMessage(type, data) }
         padPage.message = { [weak self] type, data in self?.padMessage(type, data) }
         padPage.recovered = { [weak self] in self?.suspendPad() }
@@ -85,7 +100,9 @@ import WebKit
         // A stalled overlay must not keep a gamepad button down.
         let watchdog = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.lastHold > 0,
+                guard let self else { return }
+                if let caller = self.floorp, !caller.alive { self.endFloorp(.interrupted) }
+                guard self.lastHold > 0,
                       ProcessInfo.processInfo.systemUptime - self.lastHold > 1.5 else { return }
                 self.releaseAll()
             }
@@ -97,11 +114,15 @@ import WebKit
         window.orderFrontRegardless()
         Task { @MainActor in await SurfaceQA(self).run() }
         #else
-        showSettings()
+        if checkingFloorp { showOnFailedPairing = true }
+        else { showSettings() }
         #endif
     }
 
     func checkInstallation() {
+        #if !QA
+        checkFloorp()
+        #endif
         guard link == nil, !ending, !reconnecting else { return }
         let install = Installation.find()
         let phase = install == nil ? "missing" : install!.running.isEmpty ? "idle" : "external"
@@ -111,9 +132,180 @@ import WebKit
         }
     }
 
+    private func checkFloorp() {
+        guard !ending, !checkingStop, stopCaller == nil else { return }
+        // Stop has a separate, authenticated channel so it can interrupt a
+        // pending sign-in without ever being treated as a launch request.
+        if FloorpLink.ticketPending(operation:.stop) {
+            checkingStop = true
+            let original = link
+            let generation = original?.stopGeneration
+            Task { @MainActor [weak self] in
+                let caller = await Task.detached(priority:.userInitiated) { FloorpLink.take(.stop) }.value
+                guard let self else { return }
+                self.checkingStop = false
+                guard !self.ending else { return }
+                guard let caller, caller.alive else {
+                    // A dead socket left by a crashed bot cannot block sign-in.
+                    self.checkSignIn()
+                    return
+                }
+                guard self.link === original, original?.stopGeneration == generation,
+                      !self.reconnecting, self.stopCaller == nil else { caller.fail(.busy); return }
+                await self.runStop(caller)
+            }
+            return
+        }
+        checkSignIn()
+    }
+
+    private func checkSignIn() {
+        if let floorp {
+            if !floorp.alive { endFloorp(.canceled) }
+            return
+        }
+        guard !checkingFloorp, FloorpLink.ticketPending() else { return }
+        checkingFloorp = true
+        Task { @MainActor [weak self] in
+            let client = await Task.detached(priority:.userInitiated) { FloorpLink.take() }.value
+            guard let self else { return }
+            self.checkingFloorp = false
+            let showIfStale = self.showOnFailedPairing
+            self.showOnFailedPairing = false
+            guard let client, client.alive, !self.ending else {
+                if showIfStale && !self.ending && self.link == nil { self.showSettings() }
+                return
+            }
+            guard !self.checkingStop, self.stopCaller == nil,
+                  self.floorp == nil, self.accountTask == nil, !self.screenshots.busy, !self.reconnecting,
+                  !self.confirmation.armed, self.lastHold == 0 else { client.fail(.busy); return }
+            self.floorp = client
+            self.floorpTask = Task { @MainActor [weak self] in await self?.runFloorp(client) }
+        }
+    }
+
+    private func runStop(_ caller: FloorpLink) async {
+        guard caller.operation == .stop, caller.alive, !ending else { return }
+        endFloorp(.canceled)
+        guard let active = link else {
+            let external = NSRunningApplication.runningApplications(withBundleIdentifier:Installation.id)
+                .contains { !$0.isTerminated }
+            if external { caller.fail(.external) }
+            else { caller.stopped(.idle) }
+            return
+        }
+        guard active.info.phase != "stopping" else { caller.fail(.busy); return }
+        stopCaller = caller
+        clearNotice()
+        releaseAll()
+        active.cancelSignInStart()
+        await active.stopForOwner(generation: active.stopGeneration, authorized: { [weak self, weak active, weak caller] in
+            guard let self, let active, let caller else { return false }
+            return self.link === active && self.stopCaller === caller && caller.alive && !self.ending && !self.reconnecting
+        }) { [weak self, weak caller] result in
+            guard let self, let caller, self.stopCaller === caller else { return }
+            self.stopCaller = nil
+            switch result {
+            case .disconnected: caller.stopped(.stopped)
+            case .quitFromList: caller.stopped(.quit)
+            case .unconfirmed: caller.fail(.disconnect)
+            }
+        }
+    }
+
+    private func endFloorp(_ failure: FloorpLink.Failure? = nil) {
+        guard let caller = floorp else { return }
+        floorp = nil
+        link?.cancelSignInStart()
+        floorpTask?.cancel()
+        floorpTask = nil
+        let navigating = floorpNavigating
+        floorpNavigating = false
+        if let failure {
+            caller.fail(failure)
+            if navigating && accountTask != nil { stopAccount(); updatePages() }
+        }
+    }
+
+    /// A request can make exactly one transition from the official console
+    /// list. Reuse an existing managed session, never quit an external app.
+    private func runFloorp(_ caller: FloorpLink) async {
+        guard caller.operation == .signIn, !checkingStop, stopCaller == nil,
+              !Task.isCancelled, floorp === caller, caller.alive, !ending else {
+            if floorp === caller { endFloorp(.canceled) }
+            return
+        }
+        let started = now
+        let freshLaunch = link == nil
+        if freshLaunch {
+            guard let installed = Installation.find() else { endFloorp(.missing); return }
+            guard installed.running.isEmpty else { endFloorp(.external); return }
+            launch()
+        }
+        guard let active = link else { endFloorp(.launch); return }
+        guard active.info.phase != "stopping" else { endFloorp(.busy); return }
+        guard let url = Bundle.main.url(forResource:"signin-start",withExtension:"js"),
+              let script = try? String(contentsOf:url,encoding:.utf8) else { endFloorp(.launch); return }
+        var seenForeground = active.foreground
+        var activated = false
+        var asked = false
+        var observedStream = active.info.toolsAvailable || active.info.phase == "connecting"
+        while !Task.isCancelled, floorp === caller {
+            guard !ending, caller.alive else { endFloorp(.canceled); return }
+            guard link === active else { endFloorp(.connection); return }
+            guard now - started < 65 else { endFloorp(.timeout); return }
+            if active.foreground { seenForeground = true }
+            else if seenForeground { endFloorp(.interrupted); return }
+            else if !activated, active.pipe.application != nil, !freshLaunch || now - started > 1.1 {
+                activated = true
+                activatePlayer()
+            }
+            if active.foreground {
+                if let issue = active.startIssue {
+                    switch issue {
+                    case .ambiguous: endFloorp(.selectConsole)
+                    case .cloud: endFloorp(.cloud)
+                    case .failed: endFloorp(.connection)
+                    }
+                    return
+                }
+                if active.info.toolsAvailable {
+                    guard active.info.console else { endFloorp(.cloud); return }
+                    guard active.info.ready else { endFloorp(.mapping); return }
+                    guard self.lastHold == 0, !screenshots.busy, accountTask == nil else { endFloorp(.busy); return }
+                    revealSignInPad()
+                    if padPage.ready && panel.isVisible {
+                        active.cancelSignInStart()
+                        floorpNavigating = true
+                        panel.clearCode()
+                        startAccount(active, caller:caller)
+                        return
+                    }
+                }
+                if active.info.phase == "connecting" { observedStream = true }
+                if active.info.phase == "waiting" {
+                    guard !observedStream else { endFloorp(.connection); return }
+                    if !asked && now - started > (freshLaunch ? 2.8 : 0.5) {
+                        asked = true
+                        active.requestSignInStart(script:script) { [weak self, weak caller] in
+                            guard let self, let caller else { return false }
+                            return self.floorp === caller && caller.alive && !self.ending
+                        }
+                    }
+                }
+                if ["error","unsupported","stopping","locked"].contains(active.info.phase) {
+                    endFloorp(.connection); return
+                }
+            }
+            try? await Task.sleep(nanoseconds:150_000_000)
+        }
+    }
+
     private func model() -> JSONObject {
         ["preferences": preferences.json, "phase": info.phase, "keys": info.keys,
          "native": info.native, "resetId": resetId, "lang": lang,
+         "console": info.console, "accountStage": accountStage?.rawValue ?? "", "showingCode": panel?.showingCode == true,
+         "syncingCode": screenshots.syncingCode,
          "armed": confirmation.armed, "capturing": screenshots.count, "captureLimit": CaptureCoordinator.capacity, "notice": notice]
     }
 
@@ -133,6 +325,7 @@ import WebKit
     }
 
     private func suspendPad() {
+        stopAccount()
         captureEpoch += 1
         confirmation.cancel()
         link?.release()
@@ -170,14 +363,35 @@ import WebKit
             guard panel.isVisible, preferences.virtual_gamepad_enabled, link?.foreground == true, info.ready else {
                 link?.release(); return
             }
+            if floorp != nil { endFloorp(.interrupted) }
+            if accountTask != nil || panel.showingCode { stopAccount(); updatePages() }
             if confirmation.armed { confirmation.cancel(); padPage.update(model()) }
             lastHold = ProcessInfo.processInfo.systemUptime
             link?.send(state)
-        case "hide", "capture", "closeStream":
+        case "hide", "capture", "closeStream", "addAccount", "cancelAccount", "dismissCode":
             guard let id = data as? Int, id == resetId, panel.isVisible,
                   let link, link.foreground, info.toolsAvailable, !ending else { return }
+            if type == "dismissCode" { panel.clearCode(); return }
+            if ["hide","capture","closeStream"].contains(type) { endFloorp(.interrupted) }
+            if type == "addAccount" {
+                if floorp != nil { return }
+                if accountTask == nil && !panel.showingCode && link.info.console {
+                    // Manual requests carry no return channel. Do not infer
+                    // a destination from the running bot or clipboard.
+                    revealSignInPad()
+                    startAccount(link, caller:nil)
+                }
+                return
+            }
+            if type == "cancelAccount" {
+                guard accountTask != nil else { return }
+                stopAccount()
+                notify(local("已停止自动导航。", "Navigation stopped."), duration: 2.5)
+                return
+            }
             if type == "hide" { toggleVisibility(); return }
-            if type == "capture" { capture(link); return }
+            if type == "capture" { panel.clearCode(); capture(link); return }
+            stopAccount()
             if confirmation.click(id, at: now) {
                 clearNotice()
                 releaseAll()
@@ -192,6 +406,127 @@ import WebKit
             }
         default: break
         }
+    }
+
+    private func stopAccount() {
+        panel?.clearCode()
+        guard let task = accountTask else { return }
+        task.cancel()
+        link?.endAccount(accountID,accountGeneration)
+        accountTask = nil
+        accountStage = nil
+        accountID += 1
+        if floorpNavigating { endFloorp(.interrupted) }
+    }
+
+    private func revealSignInPad() {
+        guard !preferences.virtual_gamepad_enabled else { return }
+        preferences.virtual_gamepad_enabled = true
+        preferences.save()
+        updatePages()
+    }
+
+    private func startAccount(_ active: StreamLink, caller: FloorpLink?) {
+        guard !ending, accountTask == nil, !screenshots.syncingCode, lastHold == 0 else { return }
+        confirmation.cancel()
+        clearNotice()
+        accountID += 1
+        let id = accountID, generation = active.sessionGeneration
+        let replacing = screenshots.clipboardVersion
+        accountGeneration = generation
+        accountStage = .check
+        updatePages()
+        accountTask = Task { @MainActor [weak self, weak active] in
+            guard let active else { return }
+            var verified: DeviceCode?
+            let outcome = await AccountShortcut.run(active, id: id, generation: generation, progress: { [weak self] stage in
+                guard let self, self.accountID == id, self.accountStage != stage else { return }
+                self.accountStage = stage
+                self.padPage.update(self.model())
+            }, onCode: { verified = $0 })
+            guard let self, !self.ending, self.link === active,
+                  self.accountID == id, !Task.isCancelled else { return }
+            self.accountTask = nil
+            self.accountStage = nil
+            guard active.sessionGeneration == generation, active.foreground, self.panel.isVisible,
+                  active.info.toolsAvailable, active.info.console else {
+                if caller != nil { self.endFloorp(.interrupted) }
+                self.updatePages()
+                return
+            }
+            if let verified, active.info.ready, outcome == .signIn || outcome == .alreadyOpen {
+                self.clearNotice()
+                self.shareCode(verified, on: active, id: id, generation: generation, replacing: replacing, caller:caller)
+                return
+            }
+            if caller != nil {
+                switch outcome {
+                case .unmapped: self.endFloorp(.mapping)
+                case .blocked: self.endFloorp(.restriction)
+                case .unclear: self.endFloorp(.menu)
+                case .noCode, .uncertain: self.endFloorp(.login)
+                case .vision: self.endFloorp(.vision)
+                case .unavailable: self.endFloorp(.connection)
+                case .warmingTimeout: self.endFloorp(.video)
+                default: self.endFloorp(.interrupted)
+                }
+            }
+            let (zh,en) = outcome.messages
+            self.notify(self.local(zh,en), duration: 6.5)
+        }
+    }
+
+    private func shareCode(_ code: DeviceCode, on active: StreamLink, id: Int, generation: Int, replacing: Int,
+                           caller: FloorpLink?) {
+        let epoch = captureEpoch
+        let deadline = now + 15
+        panel.showCode(code, caption: local("Xbox 登录码", "Xbox sign-in code"),
+                       status: local("正在通过微信输入法同步…", "Syncing with WeType…"))
+        let submitted = screenshots.submitCode(code, replacing: replacing, available: { [weak self, weak active] in
+            guard let self, let active else { return false }
+            return (caller == nil || (caller === self.floorp && caller?.alive == true)) &&
+                !self.ending && self.link === active && self.accountID == id && self.captureEpoch == epoch &&
+                self.now < deadline && active.sessionGeneration == generation && active.foreground &&
+                active.info.ready && active.info.console && self.panel.isVisible
+        }, completion: { [weak self] result in
+            guard let self, !self.ending else { return }
+            if let caller, self.floorp === caller {
+                if self.accountID == id, self.captureEpoch == epoch, self.panel.isVisible,
+                   active.foreground, self.link === active, active.sessionGeneration == generation,
+                   active.info.ready, active.info.console {
+                    caller.deliver(code, result:result)
+                    self.endFloorp()
+                } else { self.endFloorp(.interrupted) }
+            }
+            self.updatePages()
+            guard self.accountID == id, self.captureEpoch == epoch, self.panel.isVisible else { return }
+            let status = self.codeResult(result)
+            if self.panel.showingCode { self.panel.codeStatus(status) }
+            else { self.notify(status, duration: 4) }
+        })
+        if !submitted {
+            if caller != nil { endFloorp(.busy) }
+            let message = codeResult(CaptureResult(.busy))
+            if panel.showingCode { panel.codeStatus(message) }
+            else { notify(message) }
+        }
+        updatePages()
+    }
+
+    private func codeResult(_ result: CaptureResult) -> String {
+        let message: String
+        switch result.outcome {
+        case .copied: message = local("登录码已复制，请在手机端查看", "Code copied. Check your phone.")
+        case .missing: message = local("未同步，请安装并启用微信输入法", "Enable WeType to sync the code")
+        case .newerCopy: message = local("已有新复制内容，未同步登录码", "Newer clipboard item kept. Code not synced.")
+        case .clipboardChanged, .unconfirmed:
+            message = local("同步状态未确认，请在手机端查看", "Sync unconfirmed. Check your phone.")
+        case .write: message = local("登录码未能写入剪贴板", "Could not copy the sign-in code")
+        case .unknown, .recovery, .switching:
+            message = local("未能安全切换微信输入法，未同步", "Could not activate WeType safely. Not synced.")
+        default: message = local("未同步登录码，请重新操作", "Code not synced. Try again.")
+        }
+        return result.restored ? message : message + local("。请检查原输入法是否已恢复", " · Check your input source")
     }
 
     private func clearNotice() {
@@ -240,7 +575,7 @@ import WebKit
         if result.outcome != .copied || !result.restored {
             if batchFailure == nil || !result.restored { batchFailure = result }
         }
-        guard !screenshots.busy else { updatePages(); return }
+        guard screenshots.count == 0 else { updatePages(); return }
         defer { batchCount = 0; batchFailure = nil }
         if let failure = batchFailure {
             let prefix = batchCount > 1 ? local("部分截屏未完成。", "Some captures did not complete. ") : ""
@@ -308,13 +643,15 @@ import WebKit
 
     @objc func activeChanged() {
         if link?.foreground != true {
+            if floorpNavigating { endFloorp(.interrupted) }
             link?.pause()
             if panel.isVisible { suspendPad() }
         }
     }
 
     @objc func sleeping() {
-        if screenshots.busy { screenshots.shutdown() }
+        endFloorp(.interrupted)
+        screenshots.shutdown()
         link?.pause()
         suspendPad()
     }
@@ -334,7 +671,10 @@ import WebKit
                 guard let self, self.link === controller else { return }
                 let old = self.info
                 self.info = next
-                if next.phase != old.phase || next.keys != old.keys || next.native != old.native { self.updatePages() }
+                if next.phase != old.phase || next.keys != old.keys || next.native != old.native || next.console != old.console {
+                    if !next.ready || !next.console || next.keys != old.keys { self.stopAccount() }
+                    self.updatePages()
+                }
                 else { self.updateOverlay() }
             }
             controller.onExit = { [weak self, weak controller] in
@@ -349,6 +689,7 @@ import WebKit
                 self.notify(self.local("未能确认安全断开，已保留 XStreaming。请在原版中手动断开。", "Disconnect could not be verified. XStreaming was left open. Please disconnect in the app."))
             }
             controller.start()
+            AccountShortcut.prepare()
             window.orderOut(nil)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self, weak controller] in
                 guard let self, self.link === controller, !self.info.toolsAvailable else { return }
@@ -408,6 +749,7 @@ import WebKit
     }
 
     @objc func toggleVisibility() {
+        endFloorp(.interrupted)
         preferences.virtual_gamepad_enabled.toggle()
         preferences.save()
         confirmation.cancel()
@@ -416,6 +758,7 @@ import WebKit
     }
 
     @objc func releaseAll() {
+        stopAccount()
         confirmation.cancel()
         lastHold = 0
         link?.release()
@@ -425,13 +768,21 @@ import WebKit
 
     func windowWillClose(_ notification: Notification) { settingsPage.reset() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if floorp != nil || checkingFloorp || FloorpLink.ticketPending() {
+            if floorp == nil { showOnFailedPairing = true }
+            checkFloorp()
+            return true
+        }
         showSettings()
         return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         ending = true
-        if screenshots.busy { screenshots.shutdown() }
+        stopCaller?.fail(.disconnect)
+        stopCaller = nil
+        endFloorp(.interrupted)
+        screenshots.shutdown()
         versionCheck?.invalidate()
         holdTimer?.invalidate()
         NSWorkspace.shared.notificationCenter.removeObserver(self)

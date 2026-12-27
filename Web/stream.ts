@@ -2,6 +2,7 @@ import type xStreamingPlayer from "xstreaming-player";
 import type { InputFrame } from "xstreaming-player/dist/Channel/Input";
 import type { Pressures } from "./lib/virtualKeyboard";
 import { copyVideoFrame, exitActions } from "./lib/streamTools";
+import { accountActions } from "./lib/account";
 import { connectVirtualKeyboard } from "./lib/playerBridge";
 
 type Player = xStreamingPlayer;
@@ -62,19 +63,22 @@ export function openStream() {
         player.getChannel("input")?.readyState === "open";
     } catch { return false; }
   };
-  const usable = () => !stopping && attached() && document.hasFocus() && !document.hidden &&
+  const unobstructed = () => !stopping && attached() &&
     !document.pointerLockElement &&
     !document.querySelector('[role="dialog"], [data-stream-menu], .loading') &&
     !document.activeElement?.closest('input, textarea, select, [role="textbox"], [contenteditable]:not([contenteditable="false"])');
 
+  const usable = () => document.hasFocus() && !document.hidden && unobstructed();
   const eligible = () => usable() && player._config?.input_legacykeyboard === true;
   const pad = connectVirtualKeyboard(player, {
     eligible, nativeState: () => (window as Window & { gpState?: InputFrame }).gpState,
   });
+  const account = accountActions(holder, player, pad, () => eligible() && performance.now() - heartbeat <= 1200);
+  const interrupt = (e: Event) => { if (e.isTrusted) account.cancel(); };
   const physical = (event: KeyboardEvent) => {
-    if (event.isTrusted && !closed) pad.physicalChanged(event.key);
+    if (event.isTrusted && !closed) { account.cancel(); pad.physicalChanged(event.key); }
   };
-  const release = () => pad.release();
+  const release = () => { account.cancel(); pad.release(); };
   function dispose() {
     if (closed) return;
     closed = true;
@@ -87,8 +91,11 @@ export function openStream() {
     document.removeEventListener("pointerlockchange", release);
     window.removeEventListener("keydown", physical);
     window.removeEventListener("keyup", physical);
+    window.removeEventListener("pointerdown", interrupt, true);
+    account.cancel();
     pad.dispose();
   }
+  window.addEventListener("pointerdown", interrupt, true);
   window.addEventListener("blur", release);
   window.addEventListener("pagehide", dispose);
   document.addEventListener("visibilitychange", release);
@@ -97,7 +104,8 @@ export function openStream() {
   window.addEventListener("keyup", physical);
   const timer = setInterval(() => {
     if (!attached() || !pad.mappingCurrent() || performance.now() - heartbeat > 1200) dispose();
-    else if (!eligible()) release();
+    else if (!eligible()) pad.release();
+    account.check();
     if (frames.size && !usable()) frames.clear();
     for (const [id, frame] of frames) if (performance.now() > frame.expiry) forgetFrame(id);
   }, 120);
@@ -105,7 +113,11 @@ export function openStream() {
     status(holding = true) {
       if (!attached() || !pad.mappingCurrent() || performance.now() - heartbeat > 1200) { dispose(); return null; }
       heartbeat = performance.now();
-      const ready = eligible();
+      // The input channel may open while XStreaming still covers the player
+      // with its loading screen. Background ownership is independent of focus.
+      const clear = unobstructed();
+      const usableNow = clear && document.hasFocus() && !document.hidden;
+      const ready = usableNow && player._config?.input_legacykeyboard === true;
       if (document.getElementById("actionBar")) {
         // The original page unmounts its action bar after five idle seconds.
         // Retain only this connected player's normal callback until disposal.
@@ -113,9 +125,10 @@ export function openStream() {
       }
       // The host repeats neutral state on every idle heartbeat. This covers
       // a lost release even if later status requests still get through.
-      if (!ready || !holding) release();
+      if (!ready || !holding && !account.tapping) pad.release();
       return {
-        ready, usable: usable(), keys: player._config.input_legacykeyboard === true ? pad.keys : {}, native: player._gamepad_kernal === "Native",
+        ready, console: account.isConsole, usable: usableNow, keys: player._config.input_legacykeyboard === true ? pad.keys : {}, native: player._gamepad_kernal === "Native",
+        ownerStop: clear ? "ready" : document.querySelector(".loading") ? "loading" : "blocked",
         locked: !!document.pointerLockElement, x: window.screenX,
         y: window.screenY + Math.max(0, window.outerHeight - window.innerHeight),
         width: window.innerWidth, height: window.innerHeight,
@@ -123,8 +136,14 @@ export function openStream() {
     },
     apply(data: Pressures) {
       if (performance.now() - heartbeat > 1200) { dispose(); return false; }
+      account.cancel();
       return pad.apply(data);
     },
+    beginAccount: account.begin,
+    accountValid: account.valid,
+    accountFrame: account.frame,
+    accountStep: account.step,
+    endAccount: account.end,
     async capture(id: number) {
       if (!Number.isSafeInteger(id) || id < 1 || frames.has(id) || frames.size >= 3) return 0;
       const started = performance.now();
@@ -157,8 +176,11 @@ export function openStream() {
       return part;
     },
     forgetFrame,
-    disconnect() {
-      if (!usable() || performance.now() - heartbeat > 1200) return false;
+    disconnect(fromOwner = false) {
+      // Only the fixed, authenticated stop command can end this same live
+      // session in the background. Never activate a window or post input.
+      if (!(fromOwner === true ? unobstructed() : usable()) || performance.now() - heartbeat > 1200) return false;
+      if (fromOwner === true && livePlayer(holder) !== player) return false;
       const actions = exitActions(holder, player);
       const finish = actions.disconnect ?? normalStop ?? actions.leave;
       if (!finish) return false;

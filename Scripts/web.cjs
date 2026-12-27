@@ -18,6 +18,11 @@ const result = esbuild.buildSync({
   bundle: true, minify: true, platform: "browser", target: "chrome138", write: false,
 });
 fs.writeFileSync(out+"/stream.js", "(()=>{"+result.outputFiles[0].text+";return StreamScope.openStream()})()");
+const singleStart = esbuild.buildSync({
+  entryPoints:["Web/signInStart.ts"], format:"iife", globalName:"SignInScope", bundle:true, minify:true,
+  platform:"browser", target:"chrome138", write:false,
+});
+fs.writeFileSync(out+"/signin-start.js", "(()=>{"+singleStart.outputFiles[0].text+";return SignInScope.startForSignIn})()");
 for (const dep of ["react", "react-dom", "scheduler"]) {
   fs.copyFileSync("node_modules/"+dep+"/LICENSE", out+"/LICENSE-"+dep+".txt");
 }

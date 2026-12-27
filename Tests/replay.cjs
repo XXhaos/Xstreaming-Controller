@@ -43,7 +43,7 @@ for (const kernel of ["Web","Native"]) for (const cloud of [false,true]) {
   const document={...events, getElementById:name=>name==="videoHolder"?videoHolder:null,
     querySelector:()=>null, hasFocus:()=>true, hidden:false,activeElement:null,pointerLockElement:null};
   const location=new URL("app://./zh/stream/?serverid="+(cloud?"xcloud_mock":"offline"));
-  const context=vm.createContext({window,document,location,performance,setInterval,clearInterval});
+  const context=vm.createContext({window,document,location,URLSearchParams,performance,setInterval,clearInterval,setTimeout});
   const bridge=vm.runInContext(js,context,{timeout:1000});
   assert.ok(bridge && !bridge.diagnose);
   assert.equal(bridge.status(false).ready,true);

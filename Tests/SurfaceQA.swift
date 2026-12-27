@@ -156,9 +156,10 @@ final class SurfaceQA {
                          "keys":[String:String](), "native":false, "lang":"zh"])
         await advance()
         let disabled = (try? await settings.view.evaluateJavaScript("""
-          document.querySelector('[data-pad-tool=capture]').disabled && document.querySelector('[data-pad-tool=close]').disabled
+          document.querySelector('[data-pad-tool=capture]').disabled && document.querySelector('[data-pad-tool=close]').disabled &&
+          document.querySelector('[data-pad-tool=account]').disabled
         """)) as? Bool
-        ensure(disabled == true && preview["hide"] != nil && preview["hold"] == nil, "Preview cannot capture or close, and has no lock control")
+        ensure(disabled == true && preview["hide"] != nil && preview["hold"] == nil, "Preview cannot navigate, capture or close, and has no lock control")
         _ = try? await settings.view.evaluateJavaScript("document.querySelector('[data-pad-tool=hide]').click()")
         await advance()
         let hidden = await readLayout(settings.view)
@@ -232,8 +233,11 @@ final class SurfaceQA {
                 self.panel.receive(value)
                 self.regions = (value as? [[Double]])?.count ?? 0
             }
-            if ["closeStream", "capture", "hide"].contains(kind), let id = value as? Int, id == 100 {
+            if ["closeStream", "capture", "hide", "addAccount", "cancelAccount", "dismissCode"].contains(kind), let id = value as? Int, id == 100 {
                 self.tools.append(kind)
+                if kind == "addAccount" { self.panelModel["accountStage"] = "picker" }
+                if kind == "cancelAccount" { self.panelModel["accountStage"] = "" }
+                if kind == "dismissCode" { self.panel.clearCode() }
                 if kind == "closeStream" {
                     if self.confirmation.click(id, at: ProcessInfo.processInfo.systemUptime) { self.exits += 1 }
                 } else { self.confirmation.cancel() }
@@ -250,15 +254,20 @@ final class SurfaceQA {
             }
         }
         let prefs = Preferences()
-        let model: JSONObject = ["preferences":prefs.json, "phase":"ready", "resetId":100,
+        let model: JSONObject = ["preferences":prefs.json, "phase":"ready", "resetId":100, "console":true,
                                  "keys":keys, "native":false, "lang":"zh"]
         panelModel = model
+        panel.codeCleared = { [weak self] in
+            guard let self else { return }
+            self.panelModel["showingCode"] = false
+            self.pad.update(self.panelModel)
+        }
         let visible = NSScreen.main?.visibleFrame ?? CGRect(x:0,y:0,width:1280,height:720)
         panel.present(in: CGRect(x:visible.minX + 15, y:visible.minY + 15, width:960, height:540))
         pad.update(model)
         await advance(450)
         boxes = await readLayout(pad.view)
-        ensure(boxes.count == 19, "All 16 controls plus three toolbar buttons are present")
+        ensure(boxes.count == 20, "All 16 controls plus four toolbar buttons are present")
         ensure(panel.isVisible && !panel.isKeyWindow && !panel.isMainWindow &&
                !panel.canBecomeKey && !panel.canBecomeMain && !panel.isOpaque &&
                panel.styleMask.contains(.nonactivatingPanel), "Transparent nonactivating panel")
@@ -345,10 +354,80 @@ final class SurfaceQA {
         ensure(samples.dropFirst(beforeRight).allSatisfy { $0.isEmpty } && latest.isEmpty, "Right clicks neither latch nor emit any control")
         let visibleBoxes = boxes
         ensure((boxes["hide"]?[0] ?? 0) < (boxes["capture"]?[0] ?? 0) &&
-               (boxes["capture"]?[0] ?? 0) < (boxes["close"]?[0] ?? 0), "Toolbar order is eye, capture, close")
+               (boxes["capture"]?[0] ?? 0) < (boxes["account"]?[0] ?? 0) &&
+               (boxes["account"]?[0] ?? 0) < (boxes["close"]?[0] ?? 0), "Toolbar order is eye, capture, get sign-in code, close")
+        let codeAction = try? await pad.view.evaluateJavaScript("""
+            (() => {
+              const tool = document.querySelector('[data-pad-tool=account]');
+              return tool.previousElementSibling.dataset.padTool === 'capture' &&
+                tool.textContent === '获取登录码' && tool.title.includes('微信输入法') &&
+                tool.title.includes('不会发送 Bot 消息');
+            })()
+        """)
+        ensure(codeAction as? Bool == true, "Manual get-code control follows Capture and explains local-only delivery")
         await tap("hide")
         boxes = await readLayout(pad.view)
-        ensure(boxes.count == 3 && regions == 1 && boxes["hide"] == visibleBoxes["hide"], "Hidden gamepad keeps toolbar and releases all other hit regions")
+        ensure(boxes.count == 4 && regions == 1 && boxes["hide"] == visibleBoxes["hide"], "Hidden gamepad keeps toolbar and releases all other hit regions")
+        let startTools = tools.count
+        panelModel["console"] = false
+        pad.update(panelModel); await advance()
+        await tap("account")
+        ensure(tools.count == startTools, "No account navigation on xCloud")
+        panelModel["console"] = true
+        pad.update(panelModel); await advance()
+        await tap("account")
+        let progress = try? await pad.view.evaluateJavaScript("""
+            document.querySelector('[data-pad-tool=account]').textContent === '停止操作' &&
+            document.querySelector('.vg-toast')?.textContent.includes('添加新用户')
+        """)
+        ensure(tools.last == "addAccount" && progress as? Bool == true && latest.isEmpty,
+               "One toolbar click starts navigation and shows continuous progress while controls are hidden")
+        await tap("account")
+        ensure(tools.last == "cancelAccount" && latest.isEmpty, "A second click cancels without gamepad input")
+        let sample = DeviceCode("TEST1234")!
+        func showFixture(_ duration: Double) {
+            panel.showCode(sample, caption:"Xbox 登录码", status:"正在通过微信输入法同步…", duration:duration)
+            panelModel["showingCode"] = true
+            panelModel["syncingCode"] = true
+            pad.update(panelModel)
+        }
+        showFixture(5)
+        await advance(150)
+        func fields(in view: NSView) -> [NSTextField] {
+            view.subviews.flatMap { v -> [NSTextField] in
+                if let field = v as? NSTextField { return [field] }
+                return fields(in:v)
+            }
+        }
+        let localDigits = fields(in:pad.view).first { $0.stringValue == sample.value }
+        let privateCode = (try? await pad.view.evaluateJavaScript("""
+          !document.body.textContent.includes('TEST1234') &&
+          document.querySelector('[data-pad-tool=account]').textContent === '收起登录码' &&
+          document.querySelector('[data-pad-tool=account]').getAttribute('aria-busy') === 'true'
+        """)) as? Bool
+        let noSettings = (try? await settings.view.evaluateJavaScript("!document.body.textContent.includes('TEST1234')")) as? Bool
+        ensure(privateCode == true && noSettings == true && panel.showingCode && localDigits?.isSelectable == false &&
+               !panel.isKeyWindow && !panel.isMainWindow, "Only a nonselectable native panel field displays the synthetic code")
+        if let card = localDigits?.superview {
+            let box = card.convert(card.bounds, to:pad.view)
+            ensure(card.window === panel && pad.view.bounds.contains(box) && box.height >= 60 &&
+                   abs(box.midX-pad.view.bounds.midX)<1 && box.minY >= 43 && box.minY < 58,
+                   "Code card is centered below the toolbar with no focus or layout change")
+        } else { ensure(false, "Native code card rendered") }
+        panel.codeStatus("请在手机端查看登录码")
+        panelModel["syncingCode"] = false
+        pad.update(panelModel); await advance()
+        ensure(fields(in:pad.view).contains { $0.stringValue == "请在手机端查看登录码" },
+               "Code result asks user to check phone without asserting receipt")
+        await tap("account")
+        ensure(tools.last == "dismissCode" && localDigits?.stringValue == "" && !panel.showingCode,
+               "Dismiss removes and blanks the code, without navigating again")
+        showFixture(0.16)
+        await advance(320)
+        ensure(!panel.showingCode && !fields(in:pad.view).contains { $0.stringValue == sample.value },
+               "Code expiry removes native digits")
+        panelModel["syncingCode"] = false
+        pad.update(panelModel); await advance()
         let startShots = tools.count
         mouse(.leftMouseDown, "capture"); await advance(60)
         ensure(tools.count == startShots + 1 && tools.last == "capture" && latest.isEmpty,
@@ -390,7 +469,7 @@ final class SurfaceQA {
         pad.update(panelModel); await advance()
         await tap("hide")
         boxes = await readLayout(pad.view)
-        ensure(boxes.count == 19 && regions == 17 && boxes["hide"] == visibleBoxes["hide"], "Second eye click restores all 16 controls at the same coordinates")
+        ensure(boxes.count == 20 && regions == 17 && boxes["hide"] == visibleBoxes["hide"], "Second eye click restores all 16 controls at the same coordinates")
         await tap("close")
         let armed = (try? await pad.view.evaluateJavaScript("document.querySelector('[data-pad-tool=close]').textContent")) as? String
         ensure(exits == 0 && confirmation.armed && armed == "确认关闭", "One click only arms a clearly labeled confirmation")
@@ -408,16 +487,17 @@ final class SurfaceQA {
         await advance(700)
         ensure(latest.isEmpty, "Lost mouse-up safety net")
         mouse(.leftMouseUp, "Y")
-        for (w,h) in [(640,360),(1380,800),(640,790),(1920,1080)] {
+        for (w,h) in [(320,420),(390,510),(480,305),(640,360),(1380,800),(640,790),(1920,1080)] {
             panel.present(in: CGRect(x:visible.minX,y:visible.minY,width:CGFloat(w),height:CGFloat(h)))
             await advance(180)
             let placements = await readLayout(pad.view)
-            ensure(placements.count == 19 && placements.values.allSatisfy { r in
+            ensure(placements.count == 20 && placements.values.allSatisfy { r in
                 r[0]-r[2]/2 >= -1 && r[1]-r[3]/2 >= -1 && r[0]+r[2]/2 <= Double(w)+1 && r[1]+r[3]/2 <= Double(h)+1
             }, "WebKit resize \(w)×\(h)")
         }
+        showFixture(5)
         panel.dismiss()
-        ensure(!panel.isVisible && app.link == nil, "Test ends with panel hidden and no player")
+        ensure(!panel.showingCode && !panel.isVisible && app.link == nil, "Test ends with panel hidden and no player")
         return failures == 0 ? 0 : 1
     }
 }

@@ -11,6 +11,10 @@ export type Model = {
   native: boolean;
   notice?: string;
   armed?: boolean;
+  console?: boolean;
+  showingCode?: boolean;
+  syncingCode?: boolean;
+  accountStage?: "check" | "preparing" | "guide" | "profile" | "picker" | "login";
   capturing?: number;
   captureLimit?: number;
   lang: "zh" | "en";
@@ -41,6 +45,19 @@ const labels = {
   show: ["显示手柄", "Show controls"],
   show_hint: ["点击上方眼睛显示手柄", "Click the eye to show the controls"],
   live_only: ["串流时可用", "Available while streaming"],
+  account: ["获取登录码", "Get sign-in code"],
+  account_hint: ["打开“添加新用户”，将登录码复制到微信输入法剪贴板。不会发送 Bot 消息。", "Open Add new and copy the code with WeType. No bot message."],
+  code_progress: ["同步登录码…", "Syncing code…"],
+  dismiss_code: ["收起登录码", "Hide sign-in code"],
+  home_only: ["仅用于 Xbox 主机串流", "Available during Xbox Remote Play"],
+  cancel: ["停止操作", "Cancel"],
+  cancel_hint: ["停止导航，将控制权交还给你", "Stop navigation and return control"],
+  check: ["正在核对当前主机…", "Checking the current console…"],
+  preparing: ["正在准备本机文字识别，首次使用可能需要一些时间…", "Preparing text recognition on this Mac. First use may take a moment…"],
+  guide: ["正在查找“档案和系统”…", "Finding Profile & system…"],
+  profile: ["正在查找“添加或切换”…", "Finding Add or switch…"],
+  picker: ["正在查找“添加新用户”…", "Finding Add new…"],
+  login: ["正在等待并核对 Xbox 登录码…", "Waiting for and checking the Xbox sign-in code…"],
   capture: ["截屏", "Capture"],
   copying: ["同步中", "Syncing"],
   capture_hint: ["按下即截取游戏画面，后台通过微信输入法处理", "Capture now and process with WeType in the background"],

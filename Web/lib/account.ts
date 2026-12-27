@@ -1,0 +1,230 @@
+import type xStreamingPlayer from "xstreaming-player";
+import type { InputFrame } from "xstreaming-player/dist/Channel/Input";
+import { axes, buttons, type ButtonName } from "./virtualKeyboard";
+import type { connectVirtualKeyboard } from "./playerBridge";
+
+export function consoleID(search: string) {
+  if (!search) return;
+  const ids = new URLSearchParams(search).getAll("serverid");
+  return ids.length === 1 && /^[a-f\d]{12,16}$/i.test(ids[0]) ? ids[0].toUpperCase() : undefined;
+}
+
+type Hook = { memoizedState: unknown; next?: Hook };
+type Fiber = { return?: Fiber; memoizedState?: Hook; alternate?: Fiber };
+
+// 1.13.0 stores its connection status and session ID immediately after the
+// xPlayer state. Read only this holder's own player, never the account store.
+function sessionOnPage(holder: HTMLElement, player: xStreamingPlayer) {
+  const key = Object.keys(holder).find(k => k.startsWith("__reactFiber$"));
+  if (!key) return;
+  let node = (holder as unknown as Record<string, Fiber>)[key] as Fiber | undefined;
+  for (let depth = 0; node && depth < 24; depth++, node = node.return) {
+    for (const fiber of [node, node.alternate]) {
+      let hook = fiber?.memoizedState;
+      for (let i = 0; hook && i < 96; i++, hook = hook.next) {
+        if (hook.memoizedState !== player || hook.next?.memoizedState !== "connected") continue;
+        const id = hook.next.next?.memoizedState;
+        if (typeof id === "string" && /^[a-zA-Z0-9_-]{8,128}$/.test(id)) return id;
+      }
+    }
+  }
+}
+
+type LocalSession = { id?: string; target?: string; playerState?: string; type?: string };
+type IPC = { XStreaming?: { send: (channel: "streaming", action: "getPlayerState",
+  data: { sessionId: string }) => Promise<LocalSession | undefined> } };
+type Pad = ReturnType<typeof connectVirtualKeyboard>;
+// Mirrors GuideStep. The overlay is never given access to these primitives.
+const steps: ButtonName[] = ["Nexus", "RightShoulder", "DPadDown", "DPadUp", "A"];
+
+export function sameMenu(before: Uint8ClampedArray, after: Uint8ClampedArray, row = 0) {
+  if (before.length !== 140 * 240 * 4 || before.length !== after.length) return false;
+  // The focus frame moves with the highlighted row. Changes in the rest of
+  // the game, the Guide clock or a friend's online status shouldn't mask it.
+  const y0 = row ? Math.max(0, Math.floor((row - 62) / 3)) : 32;
+  const y1 = row ? Math.min(240, Math.ceil((row + 62) / 3)) : 220;
+  let changed = 0;
+  for (let y = y0; y < y1; y++) for (let x = 18; x < 132; x++) {
+    const i = (y * 140 + x) * 4;
+    if (Math.abs(before[i] - after[i]) + Math.abs(before[i+1] - after[i+1]) + Math.abs(before[i+2] - after[i+2]) > 105) changed++;
+  }
+  return changed < (y1 - y0) * 114 * (row ? 0.012 : 0.05);
+}
+
+function sample(video: HTMLVideoElement, encode: boolean) {
+  if (video.videoWidth < 640 || video.videoHeight < 360 || !Number.isFinite(video.currentTime)) return;
+  const canvas = document.createElement("canvas");
+  canvas.width = 1280; canvas.height = 720;
+  try {
+    const ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, 1280, 720);
+    const data = encode ? canvas.toDataURL("image/jpeg", 0.92) : "";
+    if (encode && (!data.startsWith("data:image/jpeg;base64,") || data.length > 1700000)) return;
+    ctx.drawImage(canvas, 0, 0, 420, 720, 0, 0, 140, 240);
+    const pixels = ctx.getImageData(0, 0, 140, 240).data;
+    return { data: data.slice(23), pixels, time: video.currentTime };
+  } finally { canvas.width = canvas.height = 0; }
+}
+
+export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pad: Pad, eligible: () => boolean) {
+  const id = consoleID(location.search);
+  const pc = player._webrtcClient;
+  let pending = 0, active = 0, until = 0, tapping = false;
+  let opening: { n: number; session?: string } | undefined;
+  let retired = 0;
+  let stamp = 0, lastTime = -1, taps = 0, selections = 0;
+  let last: Uint8ClampedArray | undefined;
+  let video: HTMLVideoElement | undefined;
+  let source: MediaProvider | null = null;
+  let sessionId: string | undefined;
+  let lastFrame = -1, decoded = -1;
+  let callback: number | undefined;
+  const neutral = (state?: InputFrame) => !state ||
+    (buttons.every(b => !state[b]) && axes.every(a => Math.abs(state[a] || 0) < 0.18));
+  function idle() {
+    try {
+      const native = (window as Window & { gpState?: InputFrame }).gpState;
+      return neutral(player._keyboardDriver.requestState()) &&
+        (player._gamepad_kernal === "Native" ? neutral(native) : player._inputDriver.requestStates().every(neutral));
+    } catch { return false; }
+  }
+  function cancel() {
+    retired = Math.max(retired, opening?.n ?? 0, pending, active);
+    opening = undefined;
+    if (video && callback !== undefined) video.cancelVideoFrameCallback(callback);
+    callback = undefined; decoded = lastFrame = -1;
+    pending = active = until = taps = selections = 0;
+    last = video = sessionId = undefined; source = null; lastTime = -1;
+    if (tapping) { tapping = false; pad.release(); }
+  }
+  function watchFrame(element: HTMLVideoElement, n: number) {
+    if (typeof element.requestVideoFrameCallback !== "function") return;
+    callback = element.requestVideoFrameCallback((_, metadata) => {
+      if (element !== video || active !== n) return;
+      decoded = metadata.presentedFrames;
+      watchFrame(element, n);
+    });
+  }
+  function current() {
+    return !!id && consoleID(location.search) === id && pc === player._webrtcClient && eligible() &&
+      performance.now() < until && pad.mappingCurrent() && !!video && video.isConnected && video.srcObject === source &&
+      source instanceof MediaStream && source.active && source.getVideoTracks().some(t => t.readyState === "live" && !t.muted) &&
+      video.readyState >= 2 && !video.paused && !video.ended && !video.error && (tapping || idle());
+  }
+  // getPlayerState only looks up the original application's in-memory
+  // StreamManager session. No independent login or remote HTTP is involved.
+  async function verified() {
+    if (!sessionId || sessionOnPage(holder, player) !== sessionId) return false;
+    const state = await (window as Window & IPC).XStreaming?.send("streaming", "getPlayerState", { sessionId });
+    return state?.type === "home" && state.playerState === "started" && state.id === sessionId &&
+      typeof state.target === "string" && state.target.toUpperCase() === id;
+  }
+  function valid(n: number) {
+    if (!active || active !== n) return false;
+    if (!current()) { cancel(); return false; }
+    return true;
+  }
+  async function validate(n: number) {
+    if (!valid(n)) return false;
+    try { if (await verified() && valid(n)) return true; } catch { /* lost session */ }
+    if (n === active) cancel();
+    return false;
+  }
+  // Input can become ready before the first frame or the in-memory
+  // StreamManager record. Only these startup conditions may request a
+  // read-only retry. Retire the request ID on cancellation, including
+  // during the interval between two probes.
+  const stillOpening = () => !!id && consoleID(location.search) === id &&
+    pc === player._webrtcClient && eligible() && pad.mappingCurrent() && idle();
+  async function begin(n: number): Promise<boolean | "wait"> {
+    if (!id || !pc || !Number.isSafeInteger(n) || n <= retired || active || pending ||
+        (opening && opening.n !== n)) return false;
+    const attempt = opening ??= {n};
+    const reject = () => { if (opening === attempt) cancel(); return false; };
+    if (!stillOpening()) return reject();
+    const session = sessionOnPage(holder, player);
+    if (attempt.session && attempt.session !== session) return reject();
+    if (session) attempt.session = session;
+    const list = holder.querySelectorAll("video");
+    if (list.length > 1) return reject();
+    const element = list[0];
+    if (element && (!element.isConnected || element.ended || element.error)) return reject();
+    if (!element?.srcObject || !session) return "wait";
+    const media = element.srcObject;
+    if (!(media instanceof MediaStream)) return reject();
+    const tracks = media.getVideoTracks();
+    if (tracks.length > 1 || tracks.some(t => t.readyState === "ended")) return reject();
+    if (!media.active || !tracks.length || tracks[0].muted || tracks[0].readyState !== "live" ||
+        element.readyState < 2 || element.paused || element.videoWidth < 640 || element.videoHeight < 360 ||
+        !Number.isFinite(element.currentTime)) return "wait";
+    pending = n;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // Keep each IPC read below the native pipe deadline. Late answers
+      // are discarded and cannot activate the next request.
+      const request = (window as Window & IPC).XStreaming?.send("streaming", "getPlayerState", { sessionId:session });
+      if (!request) return reject();
+      const state = await Promise.race([
+        request.catch(() => undefined),
+        new Promise<undefined>(resolve => { timeout = setTimeout(() => resolve(undefined), 1200); }),
+      ]);
+      if (opening !== attempt || pending !== n || !stillOpening() ||
+          sessionOnPage(holder, player) !== session || !element.isConnected ||
+          element.srcObject !== media || element.ended || element.error) return reject();
+      if (!state) return "wait";
+      if ((state.type != null && state.type !== "home") || (state.id != null && state.id !== session) ||
+          (state.target != null && (typeof state.target !== "string" || state.target.toUpperCase() !== id)) ||
+          (state.playerState && !["pending","queued","started"].includes(state.playerState))) return reject();
+      if (state.playerState !== "started" || state.type !== "home" || !state.target || state.id !== session) return "wait";
+      video = element; source = media; sessionId = session;
+      until = performance.now() + 85000;
+      if (!current()) return reject();
+      opening = undefined; active = n;
+      watchFrame(element, n);
+      return true;
+    } catch { return reject(); }
+    finally {
+      if (timeout !== undefined) clearTimeout(timeout);
+      if (pending === n) pending = 0;
+    }
+  }
+  function frame(n: number) {
+    if (!valid(n) || !video || tapping || (callback !== undefined && decoded <= lastFrame)) return null;
+    const image = sample(video, true);
+    if (!image || image.time <= lastTime) return null;
+    // Preparation is bounded separately. Only the first decoded frame
+    // starts the navigation budget. Later reads do not extend it.
+    if (lastTime < 0) until = performance.now() + 85000;
+    last = image.pixels; lastTime = image.time; lastFrame = decoded; stamp = performance.now();
+    return image.data;
+  }
+  async function step(n: number, index: number, row: number) {
+    if (!valid(n) || !video || tapping || !Number.isInteger(index) || index < 0 || index >= steps.length ||
+        !pad.keys[steps[index]] || !last || taps >= 56 || (index === 0 && taps !== 0)) return false;
+    const select = steps[index] === "A";
+    if (!Number.isInteger(row) || (select ? row < 85 || row > 680 || selections >= 2 : row !== 0)) return false;
+    try {
+      if (!await verified() || !valid(n) || !last || !video) return false;
+      const check = sample(video, false);
+      if (!check || check.time < lastTime) return false;
+      // Only this pre-press branch may ask the host for another observation.
+      // A failed/unknown reply after pad.apply is never retried.
+      if (performance.now() - stamp > 1350 || (index !== 0 && !sameMenu(last, check.pixels, row))) {
+        last = undefined;
+        return "refresh";
+      }
+      last = undefined;
+      tapping = true; taps++;
+      if (select) selections++;
+      if (!pad.apply({[steps[index]]: 1})) return false;
+      await new Promise(resolve => setTimeout(resolve, 85));
+      return valid(n);
+    } catch { return false; }
+    finally { if (active === n && tapping) { tapping = false; pad.release(); } }
+  }
+  return { begin, valid: validate, frame, step, cancel, get isConsole() { return !!id && consoleID(location.search) === id; },
+    get tapping() { return tapping; },
+    check: () => { if ((active && !current()) || (opening && !stillOpening())) cancel(); },
+    end: (n: number) => { if (n === active || n === pending || n === opening?.n) cancel(); } };
+}

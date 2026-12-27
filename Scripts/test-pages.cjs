@@ -16,6 +16,8 @@ esbuild.buildSync({ entryPoints:["Tests/BrowserFixture.tsx"], outfile:"build/off
   bundle:true, platform:"browser", target:"safari16", jsx:"automatic", alias:aliases,
   define: { "__REAL_BUTTON__":JSON.stringify(!!widgets), "process.env.NODE_ENV":'"production"' } });
 const run = (command,args) => execFileSync(command,args,{stdio:"inherit"});
-run("xcrun",["swiftc","-swift-version","5","Sources/InputSources.swift","Sources/FrameBuffer.swift","Sources/Capture.swift","Tests/OfflinePages.swift","-o","build/offline-pages","-parse-as-library"]);
+run("xcrun",["swiftc","-swift-version","5","Sources/InputSources.swift","Sources/FrameBuffer.swift","Sources/DeviceCode.swift",
+  "Sources/GuideVision.swift","Sources/GuideRecognition.swift","Sources/Capture.swift","Tests/OfflinePages.swift",
+  "-o","build/offline-pages","-parse-as-library"]);
 run("build/offline-pages",[]);
 console.log("PASS offline React page integration / " + (widgets ? "HeroUI" : "portable button"));

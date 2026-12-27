@@ -10,6 +10,7 @@ import { connectVirtualKeyboard } from "../Web/lib/playerBridge";
 import { GamepadContacts } from "../Web/lib/gamepadContacts";
 import { dpadDirections, normalizedStick, layoutFor, gamepadDefaults, normalizePreferences, groups, groupSizes } from "../Web/lib/gamepadLayout";
 import { openStream } from "../Web/stream";
+import { startForSignIn } from "../Web/signInStart";
 
 // Test fixtures only. The shipped bridge has no default keyboard keys.
 const defaults = {
@@ -370,8 +371,8 @@ test("Dragged positions and invalid preference values are bounded",()=>{
   }
 });
 
-function streamPage(){
-  const f=fixture(defaults);
+function streamPage(mapping = defaults, kernel = "Web"){
+  const f=fixture(mapping,kernel);
   let focus=true,modal=false,editing=false;
   const listeners={};
   const eventSource=()=>({
@@ -528,6 +529,50 @@ test("Disconnect ignores unrelated callbacks, stale players, dialogs and the pow
     assert.deepEqual(seen,["safe"]);
   } finally { b.dispose() }
 });
+test("Owner stop waits for the loading screen, including a background cold start",()=>{
+  const s=streamPage(), b=openStream(), seen=[];
+  s.holder["__reactFiber$owned"].return.alternate.child={memoizedProps:{
+    connectState:"connected",onDisconnect:()=>seen.push("disconnect"),onPressNexus:()=>{},setDrawerOpen:()=>{}}};
+  try {
+    let selector=".loading";
+    s.doc.querySelector=(q:string)=>selector && q.includes(selector) ? {} : null;
+    s.focus(false);s.doc.hidden=true;
+    for (let n=0;n<8;n++) {
+      assert.equal(b.status(false).ownerStop,"loading");
+      assert.equal(b.disconnect(true),false);
+    }
+    assert.deepEqual(seen,[]);
+    selector='[role="dialog"]';assert.equal(b.status(false).ownerStop,"blocked");
+    selector="";s.editing(true);assert.equal(b.status(false).ownerStop,"blocked");s.editing(false);
+    s.doc.pointerLockElement={};assert.equal(b.status().ownerStop,"blocked");s.doc.pointerLockElement=null;
+    assert.equal(b.status(false).ownerStop,"ready");
+    assert.equal(b.status(false).usable,false);
+    assert.equal(b.disconnect(true),true);
+    assert.equal(b.status(false).ownerStop,"blocked");
+    assert.deepEqual(seen,["disconnect"]);
+  } finally {b.dispose()}
+});
+test("Owner stop can disconnect a background player without enabling pad input or powering off",()=>{
+  const s=streamPage(), b=openStream(), seen=[];
+  s.holder["__reactFiber$owned"].return.alternate.child={memoizedProps:{
+    connectState:"connected",onDisconnect:()=>seen.push("disconnect"),onPressNexus:()=>{},
+    setDrawerOpen:()=>{},onDisconnectPowerOff:()=>seen.push("unsafe")}};
+  try {
+    s.focus(false);s.doc.hidden=true;
+    assert.equal(b.status().usable,false);
+    assert.equal(b.apply({A:1}),false);
+    assert.equal(b.disconnect(),false);
+    assert.equal(b.disconnect("true" as any),false);
+    s.modal(true);assert.equal(b.disconnect(true),false);s.modal(false);
+    s.editing(true);assert.equal(b.disconnect(true),false);s.editing(false);
+    s.doc.pointerLockElement={};assert.equal(b.disconnect(true),false);s.doc.pointerLockElement=null;
+    s.holder.isConnected=false;assert.equal(b.disconnect(true),false);s.holder.isConnected=true;
+    const hook=s.holder["__reactFiber$owned"].return.alternate.memoizedState.next;
+    hook.memoizedState={...s.f.player};assert.equal(b.disconnect(true),false);hook.memoizedState=s.f.player;
+    assert.equal(b.disconnect(true),true);assert.equal(b.disconnect(true),false);
+    assert.deepEqual(seen,["disconnect"]);
+  } finally { b.dispose() }
+});
 test("Capture requires a single live media track and fails closed on missing, muted or tainted video",async()=>{
   const s=streamPage(),b=openStream();let draws=0;
   const OldStream=globalThis.MediaStream;
@@ -600,4 +645,241 @@ test("One shutter retries only absent frames and never captures again after a su
     calls=0; const stopped=b.capture(2); b.forgetFrame(2);
     assert.equal(await stopped,0); assert.equal(calls,1); assert.equal(draws,1);
   } finally { b.dispose();[globalThis.MediaStream,globalThis.FileReader]=original; }
+});
+
+// The fake session has one explicitly bound console and a generated video.
+// No network, device ID, active account, user frame or system keyboard is used.
+function withAccount(kernel="Web", query="?serverid=AAAABBBBCCCCDD") {
+  const s=streamPage(custom(),kernel);
+  const priorStream=globalThis.MediaStream;
+  globalThis.MediaStream=class {
+    active=true; muted=false;
+    getVideoTracks(){ return [{readyState:"live",muted:this.muted}] }
+  };
+  const state={id:"offline-session-1",type:"home",playerState:"started",target:"aaaabbbbccccdd"};
+  const hook={memoizedState:state.id};
+  s.holder["__reactFiber$owned"].return.alternate.memoizedState.next.next={memoizedState:"connected",next:hook};
+  globalThis.location=new URL("app://./zh/stream/"+query);
+  const calls=[];
+  s.win.XStreaming={send:async (...args)=>{ calls.push(args); return state; }};
+  let cb, ticket=0, decoded=0, pixels=new Uint8ClampedArray(140*240*4);
+  const video={isConnected:true,readyState:4,videoWidth:1280,videoHeight:720,currentTime:1,
+    srcObject:new MediaStream(),requestVideoFrameCallback(fn){cb=fn;return ++ticket},
+    cancelVideoFrameCallback(id){if(ticket===id)cb=undefined}};
+  const advance=()=>{ video.currentTime+=1/30;cb?.(0,{presentedFrames:++decoded}); };
+  s.holder.querySelectorAll=k=>k==="video"?[video]:[];
+  s.doc.createElement=k=>{
+    assert.equal(k,"canvas");
+    return {getContext:()=>({drawImage(){},getImageData:()=>({data:pixels.slice()})}),
+      toDataURL:t=>{assert.equal(t,"image/jpeg");return "data:image/jpeg;base64,QUJD"}};
+  };
+  const bridge=openStream();
+  return {...s,video,hook,state,calls,bridge,advance,pixels,stop(){
+    bridge.dispose();globalThis.MediaStream=priorStream;
+  }};
+}
+test("Account navigation requires an attached Remote Play session, a unique target and live video",async()=>{
+  for (const query of ["", "?serverid=xcloud_test","?serverid=111111111111&serverid=222222222222","?serverid=none","?serverid=00112233445566%20"]) {
+    const s=withAccount("Web",query);
+    try {
+      assert.equal(s.bridge.status().console,false);
+      assert.equal(await s.bridge.beginAccount(1),false);
+      assert.equal(s.calls.length,0);s.f.verifyClean();
+    } finally {s.stop()}
+  }
+  for (const mutation of [
+    s=>s.state.target="BBBBBBBBBBBB",s=>s.state.id="other-session",s=>s.state.type="cloud",s=>s.state.playerState="stopped",
+    s=>s.video.ended=true,s=>s.video.error={},s=>s.video.isConnected=false,s=>s.win.XStreaming=undefined,
+    s=>s.holder.querySelectorAll=()=>[s.video,s.video],s=>s.modal(true),s=>s.doc.hidden=true,
+    s=>s.f.player._config.input_legacykeyboard=false,
+  ]) {
+    const s=withAccount();
+    try {
+      mutation(s);assert.equal(await s.bridge.beginAccount(1),false);
+      assert.equal(s.bridge.accountFrame(1),null);assert.equal(await s.bridge.accountStep(1,4,322),false);
+      s.f.verifyClean();assert.equal(s.f.drain().length,0);
+    } finally {s.stop()}
+  }
+});
+test("Cold startup waits for the video, React session and verified console without sending a command twice",async()=>{
+  for(const kernel of ["Web","Native"]) {
+    const s=withAccount(kernel),b=s.bridge;
+    try {
+      const session=s.hook.memoizedState,source=s.video.srcObject,send=s.win.XStreaming.send;
+      const waiting=async()=>{
+        assert.equal(await b.beginAccount(7),"wait");
+        assert.equal(b.accountFrame(7),null);
+        assert.equal(await b.accountStep(7,0,0),false);
+        assert.equal(s.f.drain().length,0);
+      };
+      s.hook.memoizedState=undefined; await waiting();
+      s.hook.memoizedState=session; s.video.srcObject=null; await waiting();
+      s.video.srcObject=source; source.muted=true; await waiting();
+      source.muted=false; source.active=false; await waiting();
+      source.active=true; s.video.paused=true; await waiting();
+      s.video.paused=false; s.video.readyState=1; await waiting();
+      s.video.readyState=4; s.video.videoWidth=0; await waiting();
+      s.video.videoWidth=1280;
+      s.win.XStreaming.send=async()=>{ throw Error("not registered yet") };await waiting();
+      s.win.XStreaming.send=async()=>undefined; await waiting();
+      s.win.XStreaming.send=send;s.state.playerState="pending";await waiting();
+      s.state.playerState="started";
+      assert.equal(await b.beginAccount(7),true);s.advance();assert.ok(b.accountFrame(7));
+      b.endAccount(7);assert.equal(await b.beginAccount(7),false);
+      assert.equal(s.f.drain().length,0);
+    } finally {s.stop()}
+  }
+});
+test("Startup waits cannot outlive a user action, cancellation, an invalid target or a session change",async()=>{
+  for(const change of [
+    s=>s.hook.memoizedState="replacement-session", s=>s.state.type="cloud",s=>s.state.target="BBBBBBBBBBBB",
+    s=>s.state.playerState="failed",s=>s.emit("blur"),s=>s.bridge.endAccount(5),
+    s=>{for(const h of s.listeners.pointerdown)h({isTrusted:true})},
+    s=>{for(const h of s.listeners.keydown)h({isTrusted:true,key:"fixture"})},
+  ]) {
+    const s=withAccount(), b=s.bridge;
+    try {
+      s.video.readyState=1;
+      assert.equal(await b.beginAccount(5),"wait");
+      change(s);s.video.readyState=4;
+      assert.equal(await b.beginAccount(5),false);
+      assert.equal(b.accountFrame(5),null);assert.equal(s.f.drain().length,0);
+    } finally {s.stop()}
+  }
+});
+test("Both gamepad kernels apply one remapped press and release per verified menu action",async()=>{
+  for(const kernel of ["Web","Native"]) {
+    const s=withAccount(kernel), b=s.bridge;
+    try {
+      assert.equal(b.status(false).console,true);
+      assert.equal(await b.beginAccount(1),true);assert.equal(await b.beginAccount(2),false);
+      assert.equal(b.accountFrame(1),null);
+      const keys=["Nexus","RightShoulder","DPadDown","DPadUp","A","A"];
+      for(const [i,name]of keys.entries()){
+        b.status(false);s.advance();assert.equal(b.accountFrame(1),"QUJD");
+        s.video.currentTime+=0.01; assert.equal(b.accountFrame(1),null,"media clock is not a new decoded frame");
+        assert.equal(await b.accountValid(1),true);
+        assert.equal(await b.accountStep(1,Math.min(i,4),name==="A"?335:0),true);
+        const frames=s.f.drain();
+        assert.ok(frames.some(f=>f[name]===1),name);
+        assert.equal(frames.at(-1)[name],0);s.f.verifyClean();
+        assert.equal(await b.accountStep(1,2,0),false,"no second action on the same observation");
+      }
+      s.advance();assert.ok(b.accountFrame(1));
+      assert.equal(await b.accountStep(1,4,335),false,"only two selection taps");
+      assert.equal(await b.accountStep(1,0,0),false,"only one initial Guide action");
+      assert.ok(s.calls.every(args=>JSON.stringify(args)===JSON.stringify(["streaming","getPlayerState",{sessionId:s.state.id}])));
+      b.endAccount(1);assert.equal(await b.accountValid(1),false);
+      assert.equal(b.accountFrame(1),null);s.f.verifyClean();
+    } finally { s.stop() }
+  }
+});
+test("Focus, console, stream, menu and human input changes invalidate a pending decision before pressing A",async()=>{
+  for (const change of [
+    s=>s.focus(false),s=>s.modal(true),s=>s.editing(true),s=>s.doc.hidden=true,s=>s.doc.pointerLockElement={},
+    s=>s.state.target="12345678123456",s=>s.hook.memoizedState="different-session",s=>s.video.srcObject=new MediaStream(),
+    s=>s.video.srcObject.muted=true,s=>s.f.player._webrtcClient={connectionState:"connected"},
+    s=>s.bridge.endAccount(3),s=>s.bridge.release(),s=>s.emit("blur"),
+    s=>{for(const f of s.listeners.pointerdown)f({isTrusted:true})},
+    s=>{for(const f of s.listeners.keydown)f({isTrusted:true,key:"fixture"})},
+    s=>globalThis.location=new URL("app://./zh/stream/?serverid=AAAA2222AAAA22"),
+    s=>devices=[physicalPad([2])],
+    s=>s.f.keyboard._mouseKeyboardConfig={...custom(),other:"A"}
+  ]) {
+    const s=withAccount(),b=s.bridge;
+    try {
+      assert.equal(await b.beginAccount(3),true);
+      s.advance();assert.ok(b.accountFrame(3));change(s);
+      assert.equal(await b.accountStep(3,4,336),false,change.toString());
+      assert.equal(s.f.drain().length,0);s.f.verifyClean();
+    } finally {devices=[];s.stop()}
+  }
+});
+test("Navigation cancellation covers late IPC replies, changed targets and an active press",async()=>{
+  const s=withAccount(),b=s.bridge;
+  try{
+    let resume;
+    s.win.XStreaming.send=()=>new Promise(resolve=>resume=resolve);
+    const pending=b.beginAccount(8);b.endAccount(8);resume(s.state);
+    assert.equal(await pending,false);
+    s.win.XStreaming.send=async()=>s.state;
+    assert.equal(await b.beginAccount(9),true);
+    s.advance();assert.ok(b.accountFrame(9));
+    s.pixels.fill(200);
+    assert.equal(await b.accountStep(9,4,335),"refresh");
+    assert.equal(await b.accountStep(9,4,335),false);
+    assert.equal(s.f.drain().length,0);
+    s.advance();assert.ok(b.accountFrame(9));
+    for (const [key,row] of [[-1,0],[5,0],[1.2,0],[4,0],[4,681],[2,331],[4,124.25]]) {
+      assert.equal(await b.accountStep(9,key,row),false);
+    }
+    assert.equal(s.f.drain().length,0);
+    const active=b.accountStep(9,2,0);
+    await new Promise(r=>setTimeout(r,16));
+    b.status(false);
+    assert.equal(s.f.state().DPadDown,1);
+    b.endAccount(9);
+    assert.equal(s.f.state().DPadDown,0);assert.equal(await active,false);
+    assert.equal(await b.beginAccount(10),true);
+    s.state.target="F1F2F3F4F5F6";assert.equal(await b.accountValid(10),false);
+    s.advance();assert.equal(b.accountFrame(10),null);
+    s.f.verifyClean();
+  } finally {s.stop()}
+});
+
+test("command resolves exactly one visible console or the sole preferred console", () => {
+  const called: number[] = [];
+  const make = (n: number, selected = false) => {
+    const start = "Start stream";
+    const visible = { getClientRects: () => [1], isConnected:true, tagName:"BUTTON" };
+    const preference = { ...visible, textContent:selected ? "Auto-connect enabled" : "Enable auto-connect" };
+    const button = { ...visible, textContent:start, disabled:false, getAttribute:()=>null, closest:()=>null,
+      __reactFiber$fixture:{ memoizedProps:{children:start, fullWidth:true, color:"primary",onPress:()=>called.push(n)} },
+      parentElement:{childElementCount:2},nextElementSibling:preference };
+    return [button, preference];
+  };
+  let buttons:any[] = [];
+  const top:any = {}; top.top=top;
+  const doc = { hidden:false, hasFocus:()=>true, querySelector:()=>null, querySelectorAll:()=>buttons };
+  const url = new URL("app://./en/home/");
+  const env:any = globalThis;
+  const prior = new Map(["window","document","location"].map(key=>[key,Object.getOwnPropertyDescriptor(env,key)]));
+  try {
+    Object.assign(env,{window:top,document:doc,location:url});
+    assert.equal(startForSignIn(true), "wait");
+    buttons=make(1);
+    assert.equal(startForSignIn(false), "started");
+    buttons=[...make(1),...make(2)];
+    assert.equal(startForSignIn(true), "choose");
+    buttons=[...make(1,true),...make(2,true)];
+    assert.equal(startForSignIn(true), "choose");
+    buttons=[...make(1),...make(2,true)];
+    assert.equal(startForSignIn(false), "configured");
+    assert.equal(startForSignIn(true), "started");
+    buttons[2].disabled=true;
+    assert.equal(startForSignIn(true), "wait");
+    buttons[2].disabled=false;
+    buttons[2].textContent="Unrecognized";
+    assert.equal(startForSignIn(true), "cancel");
+    buttons=make(1);
+    buttons[0].parentElement.childElementCount=3;
+    assert.equal(startForSignIn(true), "cancel");
+    buttons=make(1);
+    buttons[0].__reactFiber$fixture.memoizedProps.color="danger";
+    assert.equal(startForSignIn(true), "cancel");
+    buttons=make(1);
+    doc.hidden=true;
+    assert.equal(startForSignIn(true), "wait");
+    doc.hidden=false;
+    url.pathname="/en/xcloud/";
+    assert.equal(startForSignIn(true), "cancel");
+    env.location = new URL("https://example.invalid/en/home/");
+    assert.equal(startForSignIn(true), "cancel");
+    assert.deepEqual(called,[1,2]);
+  } finally {
+    for (const [name,value] of prior) {
+      if (value) Object.defineProperty(env,name,value);
+      else delete env[name];
+    }
+  }
 });

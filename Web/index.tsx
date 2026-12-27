@@ -60,6 +60,7 @@ function Controller() {
   }
 
   const pad = <VirtualGamepad preferences={p} keys={keys} preview={!overlay} editing={editing} resetId={model.resetId + clearCount}
+    consoleStream={model.console} accountStage={model.accountStage} showingCode={model.showingCode} syncingCode={model.syncingCode}
     armed={model.armed} capturing={model.capturing} captureLimit={model.captureLimit} notice={model.notice}
     onLayout={layout => update({ virtual_gamepad_layout: layout })} />;
   if (overlay) return pad;
@@ -129,7 +130,7 @@ function Controller() {
       </div>
     </section>
     {unbound.length > 0 && <div className="notice">{choose("以下控件未在原版键盘映射中绑定", "Unbound in XStreaming’s keyboard mapping")} · {unbound.join(", ")}</div>}
-    <footer>{choose("眼睛可收起或显示手柄。按下截屏即取画面，「同步中」时可继续玩。3 秒内点两次「关闭」可退出串流和原版应用。", "The eye toggles controls. Capture freezes the frame while you keep playing. Click Close twice in 3 seconds to disconnect and quit XStreaming.")}</footer>
+    <footer>{choose("串流时点“获取登录码”，自动打开登录页并通过微信输入法复制代码。手动操作不会发送 Bot 消息。3 秒内点两次“关闭”可断开串流并退出原版。", "Get sign-in code opens Xbox sign-in and copies the code via WeType without messaging the bot. Click Close twice within 3 seconds to disconnect and quit XStreaming.")}</footer>
   </main>;
 }
 

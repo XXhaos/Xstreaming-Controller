@@ -3,16 +3,18 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-@MainActor protocol ImageClipboard {
+@MainActor protocol TransferClipboard {
     func prepare(_ png: Data) async -> NSPasteboardItem?
     func put(_ item: NSPasteboardItem, replacing token: Int) -> Int?
     func containsImage(_ token: Int) -> Bool
+    func containsText(_ token: Int) -> Bool
+    func clearTextIfOwned(_ token: Int)
     var changeCount: Int { get }
 }
 
 /// Decode and prepare the item before the last authorization check. Only
 /// metadata (generation and available types) is read from the pasteboard.
-@MainActor final class PasteboardImages: ImageClipboard {
+@MainActor final class TransferPasteboard: TransferClipboard {
     private let target: NSPasteboard?
     private var board: NSPasteboard { target ?? .general }
     init(_ board: NSPasteboard? = nil) { target = board }
@@ -56,6 +58,12 @@ import UniformTypeIdentifiers
     func containsImage(_ token: Int) -> Bool {
         board.changeCount == token && board.availableType(from: [.png, .tiff]) != nil && board.changeCount == token
     }
+    func containsText(_ token: Int) -> Bool {
+        board.changeCount == token && board.availableType(from: [.string]) != nil && board.changeCount == token
+    }
+    func clearTextIfOwned(_ token: Int) {
+        if containsText(token) { board.clearContents() }
+    }
 }
 
 enum CaptureOutcome: Equatable {
@@ -74,29 +82,39 @@ struct CaptureResult: Equatable {
 
 /// Each shutter request starts its own snapshot immediately. Only the delivery
 /// step is serialized: subsequent shots cannot displace an earlier clipboard
-/// image before WeType has had time to see it. Never persist frame data.
+/// image or a verified sign-in code before WeType has had time to see it.
+/// Only the explicit account action accepts a DeviceCode. No generic text
+/// message, clipboard readback or saved image/code history is exposed.
 @MainActor final class CaptureCoordinator {
     typealias Pause = (Int) async -> Void
     private let sources: SourceSwitching
-    private let clipboard: ImageClipboard
+    private let clipboard: TransferClipboard
     private let guardian: RestorationGuard
     private let pause: Pause
     private var original: KeyboardSource?
     private var attemptedChange = false
     private var cancelled = false
     static let capacity = 3
-    private struct Shot {
-        let image: Task<Data?, Never>
+    private enum Payload {
+        case image(Task<Data?, Never>)
+        case code(DeviceCode)
+        var isCode: Bool { if case .code = self { return true }; return false }
+    }
+    private struct Transfer {
+        let payload: Payload
         let available: () -> Bool
         let completion: (CaptureResult) -> Void
         var expectedClipboard: Int
     }
-    private var pending: [Shot] = []
+    private var pending: [Transfer] = []
     private var draining = false
-    var count: Int { pending.count }
+    private var lastCodeWrite: Int?
+    var clipboardVersion: Int { clipboard.changeCount }
+    var count: Int { pending.filter { !$0.payload.isCode }.count }
+    var syncingCode: Bool { pending.contains { $0.payload.isCode } }
     var busy: Bool { !pending.isEmpty }
 
-    init(sources: SourceSwitching, clipboard: ImageClipboard, guardian: RestorationGuard,
+    init(sources: SourceSwitching, clipboard: TransferClipboard, guardian: RestorationGuard,
          pause: @escaping Pause = { ms in try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }) {
         self.sources = sources
         self.clipboard = clipboard
@@ -127,13 +145,27 @@ struct CaptureResult: Equatable {
             guard !Task.isCancelled && available() else { return nil }
             return await frame()
         }
-        pending.append(Shot(image: task, available: available, completion: completion,
-                            expectedClipboard: clipboard.changeCount))
+        enqueue(Transfer(payload: .image(task), available: available, completion: completion,
+                         expectedClipboard: clipboard.changeCount))
+        return true
+    }
+
+    @discardableResult
+    func submitCode(_ code: DeviceCode, replacing version: Int, available: @escaping () -> Bool,
+                    completion: @escaping (CaptureResult) -> Void) -> Bool {
+        guard !syncingCode, !cancelled || !busy else { return false }
+        if !busy { cancelled = false }
+        enqueue(Transfer(payload: .code(code), available: available, completion: completion,
+                         expectedClipboard: version))
+        return true
+    }
+
+    private func enqueue(_ job: Transfer) {
+        pending.append(job)
         if !draining {
             draining = true
             Task { @MainActor in await self.drain() }
         }
-        return true
     }
 
     private func drain() async {
@@ -146,23 +178,32 @@ struct CaptureResult: Equatable {
         draining = false
     }
 
-    private func deliver(_ shot: Shot) async -> CaptureResult {
+    private func deliver(_ shot: Transfer) async -> CaptureResult {
         defer { attemptedChange = false; original = nil }
-        let data = await shot.image.value
-        guard valid && shot.available() else { return CaptureResult(.interrupted) }
-        guard let data else { return CaptureResult(.unavailable) }
-        guard let item = await clipboard.prepare(data) else { return CaptureResult(.invalidImage) }
+        let item: NSPasteboardItem
+        switch shot.payload {
+        case .image(let image):
+            let data = await image.value
+            guard valid && shot.available() else { return CaptureResult(.interrupted) }
+            guard let data else { return CaptureResult(.unavailable) }
+            guard let prepared = await clipboard.prepare(data) else { return CaptureResult(.invalidImage) }
+            item = prepared
+        case .code(let code):
+            item = NSPasteboardItem()
+            guard item.setString(code.value, forType: .string) else { return CaptureResult(.write) }
+        }
         guard valid && shot.available() else { return CaptureResult(.interrupted) }
         guard clipboard.changeCount == shot.expectedClipboard else { return CaptureResult(.newerCopy) }
         guard let saved = await readSource() else { return CaptureResult(valid ? .unknown : .interrupted) }
         original = saved
-        let result = await perform(saved, previous: shot.expectedClipboard, available: shot.available, item: item)
+        let result = await perform(saved, previous: shot.expectedClipboard, available: shot.available,
+                                   item: item, text: shot.payload.isCode)
         let restored = await restore()
         return CaptureResult(result, restored: restored)
     }
 
     private func perform(_ saved: KeyboardSource, previous: Int, available: () -> Bool,
-                         item: NSPasteboardItem) async -> CaptureOutcome {
+                         item: NSPasteboardItem, text: Bool) async -> CaptureOutcome {
         guard valid && available() else { return .interrupted }
         if !saved.isWeType {
             guard saved.selectable else { return .unknown }
@@ -198,7 +239,7 @@ struct CaptureResult: Equatable {
             }
         }
 
-        // Never publish a frame before an actual WeType readback. Let a
+        // Never publish an item before an actual WeType readback. Let a
         // newly activated input method settle, then check again before writing.
         if attemptedChange { await pause(100) }
         let current = await readSource()
@@ -211,19 +252,33 @@ struct CaptureResult: Equatable {
         for index in pending.indices where pending[index].expectedClipboard == previous {
             pending[index].expectedClipboard = token
         }
-        return await observe(token)
+        if text {
+            lastCodeWrite = token
+            DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+                guard let self, self.lastCodeWrite == token else { return }
+                self.expireCode()
+            }
+        }
+        return await observe(token, text: text)
     }
 
-    private func observe(_ token: Int) async -> CaptureOutcome {
-        // Count the observation window from the first visible image, not
+    func expireCode() {
+        guard let token = lastCodeWrite else { return }
+        lastCodeWrite = nil
+        clipboard.clearTextIfOwned(token)
+    }
+
+    private func observe(_ token: Int, text: Bool) async -> CaptureOutcome {
+        func present() -> Bool { text ? clipboard.containsText(token) : clipboard.containsImage(token) }
+        // Count the observation window from the first visible item, not
         // from an accepted write whose type list may not be ready yet.
-        var visible = clipboard.containsImage(token)
+        var visible = present()
         for delay in [35, 70, 120, 200, 250] {
             if visible { break }
             await pause(delay)
             guard await readSource()?.isWeType == true else { return .unconfirmed }
             guard clipboard.changeCount == token else { return .clipboardChanged }
-            visible = clipboard.containsImage(token)
+            visible = present()
         }
         guard clipboard.changeCount == token else { return .clipboardChanged }
         guard visible else { return .unconfirmed }
@@ -234,7 +289,7 @@ struct CaptureResult: Equatable {
             await pause(delay)
             guard await readSource()?.isWeType == true else { return .unconfirmed }
             guard clipboard.changeCount == token else { return .clipboardChanged }
-            visible = clipboard.containsImage(token)
+            visible = present()
         }
         guard clipboard.changeCount == token else { return .clipboardChanged }
         return visible ? .copied : .unconfirmed
@@ -260,11 +315,14 @@ struct CaptureResult: Equatable {
 
     func cancel() {
         cancelled = true
-        for job in pending { job.image.cancel() }
+        for job in pending {
+            if case .image(let image) = job.payload { image.cancel() }
+        }
     }
 
     func shutdown() {
         cancel()
+        expireCode()
         guard attemptedChange, let original else { return }
         if sources.current()?.id != original.id { _ = sources.select(original.id) }
         // The child verifies even a late asynchronous TIS change after EOF.

@@ -67,7 +67,7 @@ private final class TestSources: SourceSwitching {
     func finish(restored: Bool) { results.append(restored) }
 }
 
-@MainActor private final class FakeBoard: ImageClipboard {
+@MainActor private final class FakeBoard: TransferClipboard {
     var writes = 0
     var changeCount = 17
     var invalid = 0
@@ -75,6 +75,8 @@ private final class TestSources: SourceSwitching {
     var verified = true
     var onWrite: (() -> Void)?
     var posted: [UInt8] = []
+    var textWrites = 0
+    var expirations = 0
     var invalidImage = false
     var onPrepare: (() -> Void)?
     func prepare(_ png: Data) -> NSPasteboardItem? {
@@ -90,12 +92,20 @@ private final class TestSources: SourceSwitching {
         onWrite?()
         if error { return nil }
         if let byte = item.data(forType: .png)?.first { posted.append(byte) }
+        if item.types.contains(.string) { textWrites += 1 }
         changeCount += 1
         return changeCount
     }
     func containsImage(_ token: Int) -> Bool {
         if invalid > 0 { invalid -= 1; return false }
         return changeCount == token && verified
+    }
+    func containsText(_ token: Int) -> Bool {
+        if invalid > 0 { invalid -= 1; return false }
+        return token == changeCount && textWrites > 0 && verified
+    }
+    func clearTextIfOwned(_ token: Int) {
+        if containsText(token) { expirations += 1; changeCount += 1 }
     }
 }
 
@@ -376,14 +386,94 @@ private final class TestSources: SourceSwitching {
             s.selections.removeAll()
             check(InputRestorer.recover(english, with: s, wait: {}) && s.selections.isEmpty, "no recovery on clean completion")
         }
+        await codeTransfers()
         try await clipboard()
         print("PASS capture, restoration and named pasteboard assertions: \(checks)")
+    }
+
+    static func codeTransfers() async {
+        let code = DeviceCode("TEST 1234")!
+        for mode in ["normal", "active", "delay", "stale", "missing", "refused", "write", "focus",
+                     "changed", "metadata", "restore", "cancel", "switch", "guardian", "interrupt"] {
+            let f = Fixture()
+            let initialVersion = f.capture.clipboardVersion
+            var expected: CaptureOutcome = .copied
+            switch mode {
+            case "active": f.sources.source = weType
+            case "delay": f.sources.switchDelay = 2; f.board.invalid = 2
+            case "stale": f.board.changeCount += 1; expected = .newerCopy
+            case "missing": f.sources.enabled = false; expected = .missing
+            case "refused": f.sources.blocked = 3; expected = .switching
+            case "write": f.board.error = true; expected = .write
+            case "focus": f.available = false; expected = .interrupted
+            case "changed": f.onPause = { [unowned f] ms in if ms == 250 { f.board.changeCount += 1 } }; expected = .clipboardChanged
+            case "metadata": f.board.verified = false; expected = .unconfirmed
+            case "restore": f.sources.preventRestore = true
+            case "cancel": f.onPause = { [unowned f] ms in if ms == 100 { f.capture.cancel() } }; expected = .interrupted
+            case "switch": f.onPause = { [unowned f] ms in if ms == 100 { f.sources.source = other } }; expected = .switching
+            case "guardian": f.guardian.allowed = false; expected = .recovery
+            case "interrupt": f.onPause = { [unowned f] ms in if ms == 80 { f.available = false } }; expected = .interrupted
+            default: break
+            }
+            f.board.onWrite = { [unowned f] in
+                check(f.sources.source?.isWeType == true && f.sources.seenCurrent, "verified activation before publishing code")
+            }
+            var completed: CaptureResult?
+            check(f.capture.submitCode(code, replacing:initialVersion, available:{ f.available }, completion:{ completed = $0 }),
+                  "accepted explicit code operation")
+            check(f.capture.syncingCode && f.capture.count == 0 &&
+                  !f.capture.submitCode(code, replacing:initialVersion, available:{ true }, completion:{ _ in }),
+                  "one code at a time, separate from capture count")
+            while completed == nil { await Task.yield() }
+            check(completed == CaptureResult(expected, restored: mode != "restore"), "text outcome: " + mode)
+            check(f.frames == 0 && f.board.posted.isEmpty && f.board.writes <= 1, "code never requests pixels or reposts")
+            if mode != "restore" { check(f.sources.source == (mode == "active" ? weType : english), "exact code input mode restored") }
+            if mode == "active" { check(f.guardian.started.isEmpty && f.sources.selections.isEmpty, "WeType already active") }
+            if expected == .copied {
+                check(f.board.textWrites == 1 && f.intervals.filter { $0 == 250 }.count == 12, "full WeType observation window")
+            } else if ![.unconfirmed, .clipboardChanged].contains(expected) {
+                check(f.board.textWrites == 0, "no code publication on precondition failure")
+            }
+            f.capture.expireCode()
+            check(f.board.expirations == (expected == .copied ? 1 : 0), "only expire owned text")
+        }
+        for codeFirst in [false,true] {
+            let f = Fixture()
+            var results: [CaptureResult] = []
+            for isCode in [codeFirst,!codeFirst] {
+                if isCode {
+                    f.capture.submitCode(code, replacing:f.capture.clipboardVersion, available:{ true }, completion:{ results.append($0) })
+                } else {
+                    f.capture.submit(available:{ true }, frame:{ Data([23]) }, completion:{ results.append($0) })
+                }
+            }
+            check(f.capture.count == 1 && f.capture.syncingCode, "independent progress indicators")
+            while results.count < 2 { await Task.yield() }
+            check(results.allSatisfy { $0 == CaptureResult(.copied) } && f.board.textWrites == 1 && f.board.posted == [23] &&
+                  f.intervals.filter { $0 == 250 }.count == 24 && f.guardian.results == [true,true],
+                  "images and codes share a serialized queue, both orders")
+            f.capture.shutdown()
+            check(f.board.expirations == (codeFirst ? 0 : 1), "shutdown keeps a subsequent image")
+        }
     }
 
     static func clipboard() async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        let service = PasteboardImages(board)
+        let service = TransferPasteboard(board)
+        let sources = TestSources()
+        let pipeline = CaptureCoordinator(sources:sources, clipboard:service, guardian:FakeGuard(), pause:{ _ in await Task.yield() })
+        let code = DeviceCode("TEST 1234")!
+        for replaced in [false, true] {
+            var completed: CaptureResult?
+            pipeline.submitCode(code, replacing:service.changeCount, available:{ true }, completion: { completed = $0 })
+            while completed == nil { await Task.yield() }
+            check(completed == CaptureResult(.copied) && board.string(forType:.string) == code.value &&
+                  !service.containsImage(service.changeCount), "private pasteboard receives eight plain characters and no pixels")
+            if replaced { board.clearContents(); board.setString("user-owned", forType:.string) }
+            pipeline.expireCode()
+            check(board.string(forType:.string) == (replaced ? "user-owned" : nil), "private pasteboard expiry respects new copy")
+        }
         let old = board.changeCount
         check(await service.prepare(Data([1, 2, 3])) == nil && board.changeCount == old, "invalid image cannot clear board")
         let pixels = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 18, bitsPerSample: 8,

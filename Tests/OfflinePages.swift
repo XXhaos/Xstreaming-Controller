@@ -91,7 +91,7 @@ struct SimulatedWeType: SourceSwitching {
     static func burst(_ view: WKWebView) async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        let capture = CaptureCoordinator(sources: SimulatedWeType(), clipboard: PasteboardImages(board),
+        let capture = CaptureCoordinator(sources: SimulatedWeType(), clipboard: TransferPasteboard(board),
                                          guardian: ReadOnlyGuard())
         let heartbeat = Task { @MainActor in
             while !Task.isCancelled {
@@ -108,8 +108,9 @@ struct SimulatedWeType: SourceSwitching {
         for index in 0...2 {
             _ = try await view.evaluateJavaScript("mark(\(index)); true")
             var reached = false
-            for _ in 0..<50 {
+            for attempt in 0..<100 {
                 if (try? await view.evaluateJavaScript("markerReady()")) as? Bool == true { reached = true; break }
+                if attempt % 10 == 9 { _ = try await view.evaluateJavaScript("mark(\(index)); true") }
                 try await Task.sleep(nanoseconds: 15_000_000)
             }
             guard reached else { check(false, "Synthetic video changed to the requested color"); return }
@@ -141,7 +142,7 @@ struct SimulatedWeType: SourceSwitching {
     static func denseFrames(_ view: WKWebView) async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        let capture = CaptureCoordinator(sources: SimulatedWeType(), clipboard: PasteboardImages(board),
+        let capture = CaptureCoordinator(sources: SimulatedWeType(), clipboard: TransferPasteboard(board),
                                          guardian: ReadOnlyGuard())
         let heartbeat = Task { @MainActor in
             while !Task.isCancelled {
@@ -175,13 +176,67 @@ struct SimulatedWeType: SourceSwitching {
         heartbeat.cancel()
         check(await heartbeat.value, "Large frames preserve WebKit session heartbeats")
     }
+    static func account(_ view: WKWebView) async throws {
+        func query(_ script: String) async throws -> Bool {
+            try await withCheckedThrowingContinuation { continuation in
+                view.callAsyncJavaScript(script, arguments:[:], in:nil, in:.page) { result in
+                    continuation.resume(with: result.map { $0 as? Bool == true })
+                }
+            }
+        }
+        let cold = try await query("""
+          const lookup = window.XStreaming.send;
+          try {
+            window.XStreaming.send = async () => undefined;
+            const first = await fixtureLink.beginAccount(4);
+            window.XStreaming.send = async (...args) => ({...await lookup(...args), playerState: "pending"});
+            const second = await fixtureLink.beginAccount(4);
+            return first === "wait" && second === "wait" && fixtureLink.accountFrame(4) == null
+              && !(await fixtureLink.accountStep(4, 0, 0));
+          } finally { window.XStreaming.send = lookup; }
+        """)
+        check(cold, "An initially missing or pending session waits without taking a frame or emitting a button")
+        let attached = try await query("return await fixtureLink.beginAccount(4)")
+        check(attached, "Compiled bridge verifies a single offline React console session")
+        var frames: [Data] = []
+        for _ in 0..<25 {
+            try await Task.sleep(nanoseconds: 85_000_000)
+            let data = try await view.evaluateJavaScript("fixtureLink.status(false); fixtureLink.accountFrame(4)") as? String
+            if let data, let bytes = Data(base64Encoded:data) { frames.append(bytes) }
+            if frames.count == 2 { break }
+        }
+        let valid = try await query("return await fixtureLink.accountValid(4)")
+        check(valid && frames.count == 2, "Two freshly decoded frames of a generated sign-in fixture")
+        let stopped = try await view.evaluateJavaScript("fixtureLink.endAccount(4); fixtureLink.accountFrame(4) === null")
+        check(stopped as? Bool == true, "No further account frames after release")
+        _ = try await view.evaluateJavaScript("fixtureLink.dispose(); true")
+        var consensus = CodeConsensus()
+        var result: DeviceCode?
+        for frame in frames {
+            let reading = try GuideImage(frame)?.read(checkLogin:true)
+            result = consensus.accept(reading?.code)
+        }
+        guard let code = result, code == DeviceCode("TEST1234") else { check(false, "Vision corroborates the offline fixture"); return }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let pipeline = CaptureCoordinator(sources:SimulatedWeType(), clipboard:TransferPasteboard(board), guardian:ReadOnlyGuard())
+        var outcome: CaptureResult?
+        pipeline.submitCode(code, replacing:board.changeCount, available:{ true }, completion:{ outcome = $0 })
+        for _ in 0..<150 where outcome == nil { try await Task.sleep(nanoseconds: 40_000_000) }
+        check(outcome == CaptureResult(.copied) && board.string(forType:.string) == code.value,
+              "Generated video to Vision to isolated plain text through the same WeType queue")
+        pipeline.expireCode()
+        check(board.string(forType:.string) == nil, "Transient test code cleared")
+    }
+
     static func main() async throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
         let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let fixture = PageFixture(js: try String(contentsOfFile: "build/offline-page.js", encoding: .utf8))
         let assets = ProcessInfo.processInfo.environment["XSC_TEST_ASSETS"] ?? "build/web"
-        check(!FileManager.default.fileExists(atPath: assets + "/home.js"), "No home-page automation script is packaged")
+        check(!FileManager.default.fileExists(atPath: assets + "/home.js"), "Legacy automatic-launch script absent")
+        let command = try String(contentsOfFile: assets + "/signin-start.js", encoding: .utf8)
         let stream = try String(contentsOfFile: assets + "/stream.js", encoding: .utf8)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -194,7 +249,8 @@ struct SimulatedWeType: SourceSwitching {
         window.alphaValue = 0.001
         window.orderFrontRegardless()
         defer { window.orderOut(nil) }
-        for path in ["home/", "xcloud/", "stream/?bar", "stream/?idle", "stream/?bar&dense"] {
+        for path in ["home/", "xcloud/", "stream/?bar", "stream/?idle", "stream/?bar&dense",
+                     "stream/?serverid=AABBCCDDEEFF", "stream/?owner&bar", "stream/?owner&idle"] {
             let target = "app://./zh/" + path
             view.load(URLRequest(url: URL(string: target)!))
             var ready = false
@@ -209,6 +265,13 @@ struct SimulatedWeType: SourceSwitching {
             if path == "home/" || path == "xcloud/" {
                 let inert = try await view.evaluateJavaScript("(" + stream + ") === null && counters.starts === 0 && counters.prefs === 0")
                 check(inert as? Bool == true && view.url?.absoluteString == target, "No start, navigation or preference changes on " + path)
+                let result = try await view.evaluateJavaScript("(" + command + ")(true)")
+                let counts = try await view.evaluateJavaScript("[counters.starts, counters.prefs]") as? [Int]
+                if path == "home/" {
+                    check(result as? String == "started" && counts == [1, 0], "Explicit command uses the single primary action, never the preference")
+                } else {
+                    check(result as? String == "cancel" && counts == [0, 0], "Command cannot start through the cloud library")
+                }
                 continue
             }
             var videoReady = false
@@ -222,6 +285,31 @@ struct SimulatedWeType: SourceSwitching {
             check(videoReady, "Synthetic MediaStream supplies a decoded frame")
             let connected = try await view.evaluateJavaScript("window.fixtureLink = " + stream + "; !!window.fixtureLink?.status(false).ready")
             check(connected as? Bool == true, "Production stream bridge discovers the React player")
+            if path.contains("owner") {
+                let gated = try await view.evaluateJavaScript("""
+                    const curtain = document.createElement('div');
+                    curtain.className = 'loading'; document.body.append(curtain);
+                    const held = fixtureLink.status(false).ownerStop === 'loading' && !fixtureLink.disconnect(true);
+                    curtain.remove();
+                    held && !counters.disconnect && !counters.fallback
+                    """)
+                check(gated as? Bool == true, "The original loading screen blocks early owner disconnect")
+                let paused = try await view.evaluateJavaScript("""
+                    document.hasFocus = () => false;
+                    fixtureLink.status(false).ownerStop === 'ready' && !fixtureLink.status(false).usable && !fixtureLink.apply({A:1}) &&
+                    !fixtureLink.disconnect() && !counters.disconnect && !counters.fallback
+                    """)
+                check(paused as? Bool == true, "Background play keeps manual controls inactive")
+                let once = try await view.evaluateJavaScript("fixtureLink.disconnect(true) && !fixtureLink.disconnect(true)")
+                check(once as? Bool == true, "Explicit private stop can leave the same live background player once")
+                let expected = path.contains("bar") ? "counters.disconnect === 1 && !counters.fallback" :
+                    "counters.fallback === 1 && !counters.disconnect"
+                let clean = try await view.evaluateJavaScript("!counters.power && !counters.starts && !counters.prefs && " + expected)
+                check(clean as? Bool == true, "Owner stop never launches, changes preferences or powers off")
+                _ = try await view.evaluateJavaScript("fixtureLink.dispose(); true")
+                continue
+            }
+            if path.contains("serverid=") { try await account(view); continue }
             if path.contains("dense") {
                 try await denseFrames(view)
                 _ = try await view.evaluateJavaScript("fixtureLink.dispose(); true")
@@ -244,7 +332,7 @@ struct SimulatedWeType: SourceSwitching {
             if path.contains("idle"), ReadOnlySources().current()?.isWeType == true {
                 let board = NSPasteboard.withUniqueName()
                 defer { board.releaseGlobally() }
-                let capture = CaptureCoordinator(sources: ReadOnlySources(), clipboard: PasteboardImages(board), guardian: ReadOnlyGuard())
+                let capture = CaptureCoordinator(sources: ReadOnlySources(), clipboard: TransferPasteboard(board), guardian: ReadOnlyGuard())
                 // Match the production host's native heartbeat. WebKit can
                 // throttle a page-local timer when the test panel is offscreen.
                 let heartbeat = Task { @MainActor in

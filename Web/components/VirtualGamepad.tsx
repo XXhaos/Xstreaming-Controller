@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
-import { post, t } from "../native";
+import { post, t, type Model } from "../native";
 import { GamepadContacts, type Surface } from "../lib/gamepadContacts";
 import { groups, groupSizes, layoutFor, type Group, type Point, type Positions, type Preferences } from "../lib/gamepadLayout";
 import type { Action, ButtonName } from "../lib/virtualKeyboard";
@@ -16,6 +16,10 @@ type Props = {
   capturing?: number;
   captureLimit?: number;
   notice?: string;
+  consoleStream?: boolean;
+  showingCode?: boolean;
+  syncingCode?: boolean;
+  accountStage?: Model["accountStage"];
   onLayout?: (layout: Positions) => void;
 };
 
@@ -31,7 +35,8 @@ function coordinates(e: PointerEvent<HTMLElement>, isStick: boolean): Point {
   };
 }
 
-export default function VirtualGamepad({ preferences, keys, preview, editing = false, resetId, onLayout, armed, capturing = 0, captureLimit = 3, notice }: Props) {
+export default function VirtualGamepad({ preferences, keys, preview, editing = false, resetId, onLayout, armed, capturing = 0, captureLimit = 3, notice, consoleStream, accountStage, showingCode, syncingCode }: Props) {
+  const accountLabel = showingCode ? "dismiss_code" : syncingCode ? "code_progress" : accountStage ? "cancel" : "account";
   const root = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [view, setView] = useState(idle);
@@ -289,6 +294,23 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
         </svg>}
         {capturing > 0 ? <span role="status">{t("copying")}{capturing > 1 ? " " + capturing : ""}</span> : t("capture")}
       </button>
+      <button type="button" tabIndex={-1} data-pad-tool="account" disabled={preview || !consoleStream || (syncingCode && !showingCode)}
+        aria-label={t(accountLabel)} aria-busy={!!accountStage || !!syncingCode}
+        title={t(preview || !consoleStream ? "home_only" : showingCode ? "dismiss_code" : syncingCode ? "code_progress" : accountStage ? "cancel_hint" : "account_hint")}
+        onMouseDown={e => e.preventDefault()} onClick={() => {
+          if (preview || !consoleStream) return;
+          if (showingCode) { post("dismissCode", generation.current); return; }
+          reset();
+          post(accountStage ? "cancelAccount" : "addAccount", generation.current);
+        }}>
+        {showingCode ? <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+          <path d="M6 6l12 12M6 18L18 6"/>
+        </svg> : accountStage || syncingCode ? <span className="vg-sync" aria-hidden="true" /> :
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            <circle cx="7.5" cy="12" r="5"/><path d="M12.5 12H22m-2 0v4m-4-4v3"/>
+          </svg>}
+        <span>{t(accountLabel)}</span>
+      </button>
       <button type="button" tabIndex={-1} data-pad-tool="close" disabled={preview} data-armed={!!armed}
         title={t(preview ? "live_only" : "close_hint")} onMouseDown={e => e.preventDefault()}
         onClick={() => post("closeStream", generation.current)}>
@@ -298,7 +320,7 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
         {t(armed ? "confirm" : "close")}
       </button>
     </div>}
-    {!preview && (notice || armed) && <output className="vg-toast" role="status">{armed ? t("confirm_hint") : notice}</output>}
+    {!preview && !showingCode && (notice || armed || accountStage) && <output className="vg-toast" role="status">{armed ? t("confirm_hint") : accountStage ? t(accountStage) : notice}</output>}
     {preview && !editing && <output className="vg-readout" data-active={!!readout}>
       {visible ? readout || t("pad_ready") : t("show_hint")}
     </output>}

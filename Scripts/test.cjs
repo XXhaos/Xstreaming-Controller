@@ -14,13 +14,20 @@ if (process.platform === "darwin") {
   run("xcrun", ["swiftc", "-swift-version", "5", "Sources/Preferences.swift", "Sources/PrivatePipe.swift",
       "Sources/StreamLink.swift", "Sources/StreamActions.swift", "Sources/FrameBuffer.swift", "Tests/CoreTests.swift", "-o", "build/core-tests"]);
   run("build/core-tests", []);
-  run("xcrun", ["swiftc", "-swift-version", "5", "Sources/InputSources.swift", "Sources/Capture.swift",
+  run("xcrun", ["swiftc", "-swift-version", "5", "Sources/InputSources.swift", "Sources/DeviceCode.swift", "Sources/Capture.swift",
       "Tests/CaptureTests.swift", "-o", "build/capture-tests"]);
   run("build/capture-tests", []);
+  run("xcrun", ["swiftc", "-swift-version", "5", "Sources/InputSources.swift", "Sources/DeviceCode.swift",
+      "Sources/Capture.swift", "Sources/FloorpLink.swift", "Tests/FloorpLinkTests.swift", "-o","build/companion-tests"]);
+  run("build/companion-tests", []);
   run("xcrun", ["swiftc", "-swift-version", "5", "Sources/PrivatePipe.swift",
       "Tests/PipeTests.swift", "-o", "build/pipe-tests"]);
   run("build/pipe-tests", []);
   run("xcrun", ["swiftc", "-swift-version", "5", "Sources/StreamActions.swift", "Sources/FrameBuffer.swift", "Sources/StreamLink.swift",
       "Tests/FlowTests.swift", "-o", "build/flow-tests"]);
   run("build/flow-tests", []);
+  run("xcrun", ["swiftc", "-swift-version", "5", "Sources/PrivatePipe.swift", "Sources/StreamActions.swift",
+      "Sources/FrameBuffer.swift", "Sources/StreamLink.swift", "Sources/GuideVision.swift", "Sources/GuideRecognition.swift",
+      "Sources/AccountShortcut.swift", "Sources/DeviceCode.swift", "Tests/AccountTests.swift", "-o", "build/account-tests"]);
+  run("build/account-tests", []);
 } else console.log("Skipped AppKit-only checks. Run on macOS for full verification.");

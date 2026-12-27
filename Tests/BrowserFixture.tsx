@@ -29,6 +29,8 @@ function components_FailedModal(_: any) { return null; }
 const FailedModal = components_FailedModal;
 function MockPlayer({bar}: {bar: boolean}) {
   const [current] = useState(player);
+  useState("connected");
+  useState("fixture-session");
   return <>
     {bar && <ActionBar connectState="connected" onDisconnect={() => counters.disconnect++}
       onDisconnectPowerOff={() => counters.power++} onPressNexus={noop} setDrawerOpen={noop} />}
@@ -44,8 +46,15 @@ Object.assign(window, { counters });
 if (!home) {
   const canvas = document.createElement("canvas");
   const dense = location.search.includes("dense");
-  canvas.width = dense ? 1920 : 320;
-  canvas.height = dense ? 1080 : 180;
+  const login = location.search.includes("serverid=");
+  if (login) Object.assign(window, {
+    XStreaming: { send: async (name: string, method: string, request: {sessionId:string}) => {
+      if (name !== "streaming" || method !== "getPlayerState" || request.sessionId !== "fixture-session") throw new Error("unexpected IPC");
+      return {id:"fixture-session", type:"home", target:"AABBCCDDEEFF", playerState:"started"};
+    } }
+  });
+  canvas.width = dense ? 1920 : login ? 1280 : 320;
+  canvas.height = dense ? 1080 : login ? 720 : 180;
   const ctx = canvas.getContext("2d")!;
   if (dense) {
     // A repeatable high-entropy frame needs many real PNG transport parts.
@@ -62,6 +71,22 @@ if (!home) {
   }
   let marker = -1;
   const draw = () => {
+    if (login) {
+      ctx.fillStyle="#101719"; ctx.fillRect(0,0,1280,720);
+      ctx.fillStyle="#fff";
+      ctx.textBaseline="middle";
+      ctx.font="20px -apple-system, sans-serif";
+      ctx.fillText("Microsoft   Xbox",55,135);
+      ctx.fillText("电子邮件或电话号码",65,274);
+      ctx.fillText("输入此代码",935,336);
+      ctx.font="23px -apple-system, sans-serif";
+      ctx.fillText("www.microsoft.com/link",927,290);
+      ctx.font="40px -apple-system, sans-serif";
+      ctx.fillText("登录",50,195);
+      ctx.font="32px -apple-system, sans-serif";
+      ctx.fillText("TEST 1234",938,376);
+      return;
+    }
     if (marker >= 0) {
       ctx.fillStyle = ["#ee1122", "#1155ee", "#f0ce12"][marker];
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -94,10 +119,16 @@ if (!home) {
   } as typeof drawImage;
   video.srcObject = track;
   Object.assign(window, {
-    mark(index: number) { marker = index; draw(); },
+    mark(index: number) {
+      marker = index;
+      draw();
+      // WebKit can throttle canvas capture on an almost transparent panel.
+      // Ask for a decoded frame explicitly instead of trusting timer cadence.
+      (track.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack).requestFrame?.();
+    },
     markerReady() {
       const probe = document.createElement("canvas").getContext("2d")!;
-      drawImage.call(probe, video, 0, 0, 1, 1);
+      drawImage.call(probe, video, 50, 80, 1, 1, 0, 0, 1, 1);
       const [r, g, b] = probe.getImageData(0, 0, 1, 1).data;
       return [r > 170 && g < 80, b > 170 && r < 80, r > 170 && g > 160][marker];
     },

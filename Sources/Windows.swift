@@ -71,9 +71,90 @@ final class LocalView: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     }
 }
 
+/// This read-only result lives in the nonactivating AppKit panel. It is
+/// never serialized to a page model, script message, menu or notification.
+private final class LoginBadge: NSView {
+    private let digits = NSTextField(labelWithString: "")
+    let status = NSTextField(wrappingLabelWithString: "")
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    init(code: DeviceCode, caption: String) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 14
+        layer?.backgroundColor = NSColor(srgbRed: 0.05, green: 0.10, blue: 0.10, alpha: 0.96).cgColor
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.21).cgColor
+        layer?.borderWidth = 1
+        let label = NSTextField(labelWithString: caption)
+        label.font = .systemFont(ofSize: 12, weight: .medium)
+        label.textColor = .init(white: 0.92, alpha: 1)
+        digits.font = .monospacedSystemFont(ofSize: 28, weight: .semibold)
+        digits.textColor = .init(srgbRed: 0.67, green: 1, blue: 0.77, alpha: 1)
+        digits.stringValue = code.value
+        status.font = .systemFont(ofSize: 12)
+        status.textColor = .init(white: 0.84, alpha: 1)
+        status.preferredMaxLayoutWidth = 242
+        for field in [label, digits, status] {
+            field.isSelectable = false
+            field.alignment = .center
+            field.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(field)
+            field.centerXAnchor.constraint(equalTo: centerXAnchor).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            digits.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 2),
+            status.topAnchor.constraint(equalTo: digits.bottomAnchor, constant: 2),
+            status.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            status.widthAnchor.constraint(equalTo: widthAnchor, constant: -20)
+        ])
+    }
+    required init?(coder: NSCoder) { nil }
+    func clear() { digits.stringValue = ""; removeFromSuperview() }
+}
+
 /// The panel never takes the keyboard or activates Controller. Ignore clicks
 /// outside the visible hit regions; hold capture until a drag really ends.
 final class GamepadPanel: NSPanel {
+    private var badge: LoginBadge?
+    private var expiration: Timer?
+    var showingCode: Bool { badge != nil }
+    var codeCleared: (() -> Void)?
+
+    func showCode(_ code: DeviceCode, caption: String, status: String, duration: TimeInterval = 45) {
+        clearCode()
+        guard isVisible, let contentView, contentView.bounds.width >= 202 else { return }
+        let card = LoginBadge(code: code, caption: caption)
+        card.status.stringValue = status
+        badge = card
+        card.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(card, positioned: .above, relativeTo: nil)
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 48),
+            card.widthAnchor.constraint(equalToConstant: min(262, contentView.bounds.width - 10)),
+            card.centerXAnchor.constraint(equalTo: contentView.centerXAnchor)
+        ])
+        let timer = Timer(timeInterval: min(45, duration), repeats: false) { [weak self, weak card] _ in
+            Task { @MainActor in
+                guard let self, self.badge === card else { return }
+                self.clearCode()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        expiration = timer
+    }
+
+    func codeStatus(_ message: String) { badge?.status.stringValue = message }
+
+    func clearCode() {
+        guard let badge else { return }
+        expiration?.invalidate()
+        expiration = nil
+        badge.clear()
+        self.badge = nil
+        codeCleared?()
+    }
+
     private var regions: [CGRect] = []
     private var hover: Timer?
     private var dragging = false
@@ -161,6 +242,7 @@ final class GamepadPanel: NSPanel {
     }
 
     func dismiss() {
+        clearCode()
         hover?.invalidate()
         hover = nil
         dragging = false

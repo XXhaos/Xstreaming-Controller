@@ -52,7 +52,21 @@ enum CoreTests {
             check(stop.check(records(route, "test"), at: 2) == .wait, "Let the stop request drain")
             check(stop.check(records(route, "test"), at: 3.55) == .terminate, "Exit only the same page")
             check(stop.check(records(route, "test"), at: 4) == .wait, "Do not request termination twice")
+            var idle = QuitIntent(target:"test", now:0, fromList:true)
+            check(!idle.requested && idle.check(records(route, "test"), at:1) == .wait, "List requires its own observation")
+            check(idle.check(records(route, "test"), at:2.49) == .wait && !idle.requested, "No premature list termination")
+            check(idle.check(records(route, "test"), at:2.5) == .terminate && idle.requested, "Stable list can close once")
         }
+        var idle = QuitIntent(target:"test", now:0, fromList:true)
+        check(idle.check(records("stream","test"), at:0) == .cancel, "Never convert a list close into a stream close")
+        check(QuitIntent.localPage(records("home","")) == nil, "No empty target ID")
+        let first = QuitIntent.localPage(records("stream/?serverid=one", "same"))
+        check(first != nil && first == QuitIntent.localPage(records("stream?serverid=one&other=value", "same")),
+              "Only the stream selection matters within one target")
+        check(first != QuitIntent.localPage(records("stream?serverid=two", "same")), "Different selection in same window")
+        check(QuitIntent.localPage(records("stream?serverid=one&serverid=two", "same")) == nil, "Ambiguous stream selection rejected")
+        var replaced = QuitIntent(target:"same", now:0, original:first)
+        check(replaced.check(records("stream?serverid=two", "same"), at:0.5) == .cancel, "Never wait out a replacement stream")
         for invalid in [records("settings", "test"), records("home", "other"), [], records("home", "test") + records("stream", "second")] {
             var stop = QuitIntent(target: "test", now: 0)
             check(stop.check(invalid, at: 2) == .cancel, "Never close ambiguous or unrelated pages")
