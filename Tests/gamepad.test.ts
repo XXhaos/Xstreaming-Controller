@@ -690,7 +690,7 @@ test("Account navigation requires an attached Remote Play session, a unique targ
   for (const mutation of [
     s=>s.state.target="BBBBBBBBBBBB",s=>s.state.id="other-session",s=>s.state.type="cloud",s=>s.state.playerState="stopped",
     s=>s.video.ended=true,s=>s.video.error={},s=>s.video.isConnected=false,s=>s.win.XStreaming=undefined,
-    s=>s.holder.querySelectorAll=()=>[s.video,s.video],s=>s.modal(true),s=>s.doc.hidden=true,
+    s=>s.holder.querySelectorAll=()=>[s.video,s.video],s=>s.modal(true),s=>s.editing(true),
     s=>s.f.player._config.input_legacykeyboard=false,
   ]) {
     const s=withAccount();
@@ -733,7 +733,7 @@ test("Cold startup waits for the video, React session and verified console witho
 test("Startup waits cannot outlive a user action, cancellation, an invalid target or a session change",async()=>{
   for(const change of [
     s=>s.hook.memoizedState="replacement-session", s=>s.state.type="cloud",s=>s.state.target="BBBBBBBBBBBB",
-    s=>s.state.playerState="failed",s=>s.emit("blur"),s=>s.bridge.endAccount(5),
+    s=>s.state.playerState="failed",s=>s.emit("pointerlockchange"),s=>s.bridge.endAccount(5),
     s=>{for(const h of s.listeners.pointerdown)h({isTrusted:true})},
     s=>{for(const h of s.listeners.keydown)h({isTrusted:true,key:"fixture"})},
   ]) {
@@ -774,12 +774,121 @@ test("Both gamepad kernels apply one remapped press and release per verified men
     } finally { s.stop() }
   }
 });
-test("Focus, console, stream, menu and human input changes invalidate a pending decision before pressing A",async()=>{
+test("An owner request keeps fresh frames and short menu taps across app switches, never generic input",async()=>{
+  for (const kernel of ["Web","Native"]) {
+    const s=withAccount(kernel), b=s.bridge;
+    try {
+      s.focus(false);s.emit("blur");
+      s.video.readyState=1;
+      assert.equal(await b.beginAccount(5),"wait");
+      s.doc.hidden=true;s.emit("visibilitychange");
+      s.video.readyState=4;
+      assert.equal(await b.beginAccount(5),true);
+      assert.equal(b.status(false).accountReady,true);
+      assert.equal(b.status(false).ready,false);
+      assert.equal(b.status(false).usable,false);
+      assert.equal(b.apply({B:1}),false);
+      assert.equal(await b.capture(7),0);
+      assert.equal(s.f.drain().length,0);
+      s.advance();assert.ok(b.accountFrame(5));
+      const tap=b.accountStep(5,2,0);
+      await new Promise(r=>setTimeout(r,15));
+      for (const fn of s.listeners.keydown) {
+        fn({key:"Meta",isTrusted:true});
+        fn({key:"Tab",metaKey:true,isTrusted:true});
+      }
+      s.emit("blur");s.emit("visibilitychange");b.status(false);
+      assert.equal(s.f.state().DPadDown,1);
+      assert.equal(b.apply({Y:1}),false);
+      assert.equal(await tap,true);
+      assert.equal(s.f.state().DPadDown,0);
+      const frames=s.f.drain();
+      assert.ok(frames.some(f=>f.DPadDown===1));
+      assert.ok(frames.every(f=>!f.Y&&!f.B));
+      assert.equal(b.accountFrame(5),null,"occluded windows cannot reuse a stale frame");
+      s.advance();assert.ok(b.accountFrame(5));
+      s.focus(true);s.doc.hidden=false;s.emit("visibilitychange");
+      assert.equal(b.status(false).ready,true);
+      assert.equal(await b.accountValid(5),true);
+      b.endAccount(5);assert.equal(await b.accountValid(5),false);
+      assert.equal(b.apply({X:1}),true);
+      s.focus(false);s.emit("blur");s.f.verifyClean();
+      assert.equal(b.apply({X:1}),false);
+    } finally { s.stop() }
+  }
+});
+test("Occluded video needs a new image timestamp, even if the media clock keeps ticking",async()=>{
+  const prior=Object.getOwnPropertyDescriptor(globalThis,"VideoFrame");
+  let micros=500, opened=0, closed=0;
+  Object.defineProperty(globalThis,"VideoFrame",{configurable:true,value:class {
+    timestamp=micros;
+    constructor(){opened++}
+    close(){closed++}
+  }});
+  const s=withAccount(),b=s.bridge;
+  try {
+    s.focus(false);s.doc.hidden=true;
+    assert.equal(await b.beginAccount(7),true);
+    assert.equal(b.accountFrame(7),null,"first hidden sample only establishes the timestamp");
+    s.video.currentTime+=0.1;
+    assert.equal(b.accountFrame(7),null);
+    micros=600;assert.equal(b.accountFrame(7),"QUJD");
+    s.advance();assert.equal(b.accountFrame(7),null,"a delayed callback cannot count the same image twice");
+    micros=400;assert.equal(b.accountFrame(7),null,"discard out-of-order video");
+    micros=700;assert.equal(b.accountFrame(7),"QUJD");
+    assert.ok(opened>=5);assert.equal(closed,opened);
+    assert.equal(s.f.drain().length,0);
+  } finally {
+    s.stop();
+    if(prior)Object.defineProperty(globalThis,"VideoFrame",prior);
+    else Reflect.deleteProperty(globalThis,"VideoFrame");
+  }
+});
+test("A zero MediaStream timestamp requires a fresh presentation callback, including in the background",async()=>{
+  const prior=Object.getOwnPropertyDescriptor(globalThis,"VideoFrame");
+  Object.defineProperty(globalThis,"VideoFrame",{configurable:true,value:class { timestamp=0; close(){} }});
+  const s=withAccount(),b=s.bridge;
+  try {
+    s.focus(false);s.doc.hidden=true;
+    assert.equal(await b.beginAccount(8),true);
+    for(let i=0;i<3;i++) {
+      s.video.currentTime+=0.1;assert.equal(b.accountFrame(8),null);
+      s.advance();assert.equal(b.accountFrame(8),"QUJD");
+    }
+    assert.equal(s.f.drain().length,0);
+  } finally {
+    s.stop();
+    if(prior)Object.defineProperty(globalThis,"VideoFrame",prior);
+    else Reflect.deleteProperty(globalThis,"VideoFrame");
+  }
+});
+test("A background request stops on real input, lost video, popup or replaced player",async()=>{
+  for(const change of [
+    s=>s.modal(true), s=>s.editing(true), s=>s.video.paused=true,
+    s=>s.holder["__reactFiber$owned"].return.alternate.memoizedState.next.memoizedState={},
+    s=>s.doc.pointerLockElement={}, s=>s.state.playerState="failed",
+    s=>s.state.target="12345678123456",s=>s.video.srcObject.muted=true,
+    s=>{for(const fn of s.listeners.keydown)fn({isTrusted:true,key:"Enter"})},
+    s=>{for(const fn of s.listeners.pointerdown)fn({isTrusted:true})},
+    s=>devices=[physicalPad([1])], s=>s.emit("pagehide"),
+  ]) {
+    const s=withAccount(),b=s.bridge;
+    try {
+      s.focus(false);s.doc.hidden=true;
+      assert.equal(await b.beginAccount(12),true);s.advance();assert.ok(b.accountFrame(12));
+      change(s);
+      assert.equal(await b.accountStep(12,4,336),false);
+      assert.equal(s.f.drain().length,0);
+      s.f.verifyClean();
+    } finally {devices=[];s.stop()}
+  }
+});
+test("Console, stream, menu and human input changes invalidate a pending decision before pressing A",async()=>{
   for (const change of [
-    s=>s.focus(false),s=>s.modal(true),s=>s.editing(true),s=>s.doc.hidden=true,s=>s.doc.pointerLockElement={},
+    s=>s.modal(true),s=>s.editing(true),s=>s.doc.pointerLockElement={},
     s=>s.state.target="12345678123456",s=>s.hook.memoizedState="different-session",s=>s.video.srcObject=new MediaStream(),
     s=>s.video.srcObject.muted=true,s=>s.f.player._webrtcClient={connectionState:"connected"},
-    s=>s.bridge.endAccount(3),s=>s.bridge.release(),s=>s.emit("blur"),
+    s=>s.bridge.endAccount(3),s=>s.bridge.release(),s=>s.emit("pointerlockchange"),
     s=>{for(const f of s.listeners.pointerdown)f({isTrusted:true})},
     s=>{for(const f of s.listeners.keydown)f({isTrusted:true,key:"fixture"})},
     s=>globalThis.location=new URL("app://./zh/stream/?serverid=AAAA2222AAAA22"),
@@ -868,14 +977,17 @@ test("command resolves exactly one visible console or the sole preferred console
     buttons[0].__reactFiber$fixture.memoizedProps.color="danger";
     assert.equal(startForSignIn(true), "cancel");
     buttons=make(1);
-    doc.hidden=true;
+    doc.hidden=true;doc.hasFocus=()=>false;
+    assert.equal(startForSignIn(true), "started");
+    doc.querySelector=()=>({});
     assert.equal(startForSignIn(true), "wait");
+    doc.querySelector=()=>null;
     doc.hidden=false;
     url.pathname="/en/xcloud/";
     assert.equal(startForSignIn(true), "cancel");
     env.location = new URL("https://example.invalid/en/home/");
     assert.equal(startForSignIn(true), "cancel");
-    assert.deepEqual(called,[1,2]);
+    assert.deepEqual(called,[1,2,1],"one owner action for each valid visible or background list");
   } finally {
     for (const [name,value] of prior) {
       if (value) Object.defineProperty(env,name,value);

@@ -17,7 +17,7 @@ private let realPage = [GuideReading(), GuideReading(), menu(.home), menu(.peopl
                         menu(.activity), menu(.capture), menu(.profile, target:262), switcher, switcher]
 
 @MainActor private final class Session: AccountSession {
-    var info = StreamInfo(phase:"ready", keys:Dictionary(uniqueKeysWithValues:AccountShortcut.bindings.map { ($0,"remapped") }), console:true)
+    var info = StreamInfo(phase:"ready", keys:Dictionary(uniqueKeysWithValues:AccountShortcut.bindings.map { ($0,"remapped") }), console:true, accountReady:true)
     var sessionGeneration = 7
     var frames: [GuideReading]
     var accepted = true, valid = true, allowStep = true, noVideo = false, badData = false
@@ -136,7 +136,7 @@ private let realPage = [GuideReading(), GuideReading(), menu(.home), menu(.peopl
             case "cloud": s.info.console = false
             case "missing mapping": s.info.keys["RightShoulder"] = nil; expected = .unmapped
             case "keyboard off": s.info.phase = "unmapped"; expected = .unmapped
-            case "disconnected": s.info.phase = "paused"
+            case "disconnected": s.info.phase = "paused"; s.info.accountReady = false
             case "begin rejected": s.accepted = false
             case "invalid": s.valid = false; expected = .interrupted
             case "decode error": s.badData = true; expected = .vision
@@ -164,24 +164,35 @@ private let realPage = [GuideReading(), GuideReading(), menu(.home), menu(.peopl
             let outcome = await task.value
             expect(outcome == .unavailable && s.outputs.isEmpty && s.actions.isEmpty, "cancellation cannot expose a result")
         }
-        for mode in ["slow start", "timeout", "changed session", "lost focus", "cloud"] {
+        for mode in ["slow start", "timeout", "changed session", "lost focus", "obstructed", "cloud"] {
             let s = Session([login,login])
             s.warming = mode == "timeout" ? 500 : 6
             s.duringWarmup = { [unowned s] in
                 if mode == "changed session" { s.sessionGeneration += 1 }
-                if mode == "lost focus" { s.info.phase = "paused" }
+                if mode == "lost focus" || mode == "obstructed" {
+                    s.info.phase = "paused"; s.info.accountReady = mode == "lost focus"
+                }
                 if mode == "cloud" { s.info.console = false }
             }
             let result = await s.run()
             expect(s.ends == 1 && s.actions.isEmpty, "start probes make no menu decisions")
             switch mode {
-            case "slow start":
+            case "slow start", "lost focus":
                 expect(result == .alreadyOpen && s.starts == 7 && s.outputs == [sample], "one request survives late media")
             case "timeout":
                 expect(result == .warmingTimeout && s.clock >= 15 && s.clock < 15.5 && s.outputs.isEmpty, "bounded startup")
             default:
                 expect(s.starts == 1 && result == .interrupted && s.outputs.isEmpty, "no retry on user or target change")
             }
+        }
+        for switchAt in [0, 1, 4, 9, 12, 13] {
+            let s = Session(realPage + [addNew,addNew,login,login])
+            s.info.accountReady = true
+            if switchAt == 0 { s.info.phase = "paused" }
+            s.duringRead = { [unowned s] in if s.reads == switchAt { s.info.phase = "paused" } }
+            expect(await s.run() == .signIn && s.outputs == [sample] && s.starts == 1 && s.ends == 1,
+                   "focus-independent owner request completes once from stage " + String(switchAt))
+            expect(s.selections == [262,334], "no extra selection when switching apps")
         }
         try vision()
         print("PASS Xbox account navigation, local Vision and code assertions: \(count)")

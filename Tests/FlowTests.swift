@@ -8,6 +8,9 @@ enum PipeError: Error { case timedOut }
 
 struct Installation {
     var active = true
+    static let id = "test.offline.invalid"
+    static func find() -> Installation? { Installation(active:false) }
+    var running: [NSRunningApplication] { [] }
     func matches(_ app: NSRunningApplication?) -> Bool { active }
 }
 
@@ -16,6 +19,8 @@ final class FakePlayer {
     var exits = 0
     init(_ pid: pid_t) { processIdentifier = pid }
     var acceptsExit = true
+    func unhide() { fatalError("An owner request must not bring a player to the front") }
+    func activate(options: NSApplication.ActivationOptions) { fatalError("Unexpected activation") }
     func terminate() -> Bool { exits += 1; return acceptsExit }
 }
 
@@ -37,6 +42,10 @@ final class PrivatePipe {
     var seenIDs = Set<Int>()
     var acceptsClose = true
     var controls = true
+    var accountCalls = 0
+    var manualPresses = 0
+    var loginImage: Data?
+    var images = 0
     var startAnswer = "started"
     var starts = 0
     var playback = true
@@ -67,10 +76,10 @@ final class PrivatePipe {
         case .open:
             guard let code = params["expression"] as? String, session == "local-test" else { fatalError("bad fixture request") }
             scripts += 1
-            if code == "fixtureStream", route == "stream" {
+            if (code == "fixtureStream" || loginImage != nil), route == "stream" {
                 if initialMisses > 0 { initialMisses -= 1; answer(NSNull()); return }
                 reply(.success(["result": ["objectId":"player-object"]]))
-            } else if code.hasPrefix("fixtureStart("), route == "home" {
+            } else if code.hasSuffix(")") && (code.hasPrefix("fixtureStart(") || loginImage != nil), route == "home" {
                 starts += 1
                 answer(startAnswer)
             } else { reply(.failure(.timedOut)) }
@@ -81,9 +90,21 @@ final class PrivatePipe {
                 if holdStatus { deferred = reply; return }
                 if !playback { answer(NSNull()); return }
                 let clear = !loading && !blocked
-                answer(["ready":controls && clear, "usable":clear, "keys":controls ? ["A":"virtual"] : [:],
+                let keys = ["A":"virtual","Nexus":"guide","RightShoulder":"rb","DPadDown":"down","DPadUp":"up"]
+                answer(["ready":controls && clear, "usable":clear, "keys":controls ? keys : [:],
+                        "console":true, "accountReady":controls && clear,
                         "ownerStop":loading ? "loading" : blocked ? "blocked" : "ready",
                         "x":0.0, "y":0.0, "width":1024.0, "height":640.0] as JSONObject)
+            } else if command.contains("this.accountFrame"), let loginImage {
+                images += 1
+                answer(loginImage.base64EncodedString())
+            } else if command.contains("this.beginAccount") || command.contains("this.accountValid") ||
+                         command.contains("this.accountStep") {
+                accountCalls += 1
+                answer(true)
+            } else if command.contains("this.apply") {
+                manualPresses += 1
+                answer(true)
             } else if command.contains("this.capture(id)") {
                 guard params["awaitPromise"] as? Bool == true,
                       let id = (params["arguments"] as? [JSONObject])?.first?["value"] as? Int,
@@ -111,6 +132,7 @@ final class PrivatePipe {
     func shutdown(flush: Bool) { closed = flush }
 }
 
+#if !ACCOUNT_INTEGRATION
 @main @MainActor enum FlowTests {
     static func require(_ ok: Bool, _ name: String) {
         if !ok { print("FAIL flow " + name); exit(1) }
@@ -310,6 +332,30 @@ final class PrivatePipe {
         one.pipe.route = "stream"
         require(await wait(2) { one.info.ready } && !one.startingConsole, "stream arrival consumes start intent")
         one.close()
+        let background = try instance()
+        background.pipe.installation.active = false
+        background.requestSignInStart(script:"fixtureStart", authorized:{ true })
+        background.start()
+        require(await wait(2) { background.pipe.starts == 1 }, "one verified background start, no activation")
+        background.pipe.route = "stream"
+        require(await wait(2) { background.info.canNavigate } && !background.info.toolsAvailable &&
+                !background.foreground, "background console eligible for navigation only")
+        let original = background.sessionGeneration
+        require(await background.beginAccount(3, original) == .ready, "owner request can begin off foreground")
+        background.send(["A":1])
+        let deniedImage = await background.copyFrame(generation: original, available:{ true })
+        require(deniedImage == nil && background.pipe.captures == 0 && background.pipe.manualPresses == 0,
+                "no general screenshot or manual pad while inactive")
+        require(await background.accountStep(.down,3,original) == .sent, "verified step stays inside its session")
+        background.pipe.blocked = true
+        require(await wait(1) { !background.info.canNavigate }, "background obstruction invalidates permission")
+        require(await background.accountStep(.down,3,original) == .stopped && background.pipe.accountCalls == 2,
+                "no action after the menu becomes obstructed")
+        background.pipe.blocked = false
+        require(await wait(1) { background.info.canNavigate }, "unchanged valid player becomes available")
+        background.pipe.holdStatus = true
+        require(await wait(2) { !background.info.canNavigate }, "lost heartbeat cancels a background operation")
+        background.close()
         for route in ["home","xcloud"] {
             let blocked = try instance()
             blocked.pipe.route = route
@@ -333,3 +379,4 @@ final class PrivatePipe {
         require(!intent.current(104) && intent.issue == .failed, "unacknowledged launch cannot be retried")
     }
 }
+#endif

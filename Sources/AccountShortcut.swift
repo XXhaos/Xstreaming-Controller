@@ -136,8 +136,9 @@ extension StreamLink: AccountSession {}
                     recognize: (Data, Bool) async -> GuideReading? = read,
                     pause: (Int) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0) * 1_000_000) },
                     clock: () -> Double = { ProcessInfo.processInfo.systemUptime }) async -> AccountResult {
-        guard link.info.console, link.info.toolsAvailable, generation == link.sessionGeneration, !Task.isCancelled else { return .unavailable }
-        guard link.info.ready, bindings.allSatisfy({ link.info.keys[$0]?.isEmpty == false }) else { return .unmapped }
+        guard link.info.console, link.info.toolsAvailable || link.info.canNavigate,
+              generation == link.sessionGeneration, !Task.isCancelled else { return .unavailable }
+        guard link.info.canNavigate, bindings.allSatisfy({ link.info.keys[$0]?.isEmpty == false }) else { return .unmapped }
         progress(.check)
         defer { link.endAccount(id,generation) }
         // The input channel can open before the video or the local session
@@ -147,8 +148,8 @@ extension StreamLink: AccountSession {}
         let startDeadline = clock() + 15
         var delay = 100
         startup: while true {
-            guard !Task.isCancelled, generation == link.sessionGeneration, link.info.console,
-                  link.info.ready else { return .interrupted }
+            guard !Task.isCancelled, generation == link.sessionGeneration,
+                  link.info.canNavigate else { return .interrupted }
             guard clock() < startDeadline else { return .warmingTimeout }
             switch await link.beginAccount(id,generation) {
             case .ready: break startup
@@ -158,8 +159,8 @@ extension StreamLink: AccountSession {}
                 delay = min(delay + 60, 450)
             }
         }
-        guard !Task.isCancelled, generation == link.sessionGeneration, link.info.console,
-              link.info.ready else { return .interrupted }
+        guard !Task.isCancelled, generation == link.sessionGeneration,
+              link.info.canNavigate else { return .interrupted }
         progress(.preparing)
         guard await prepareModels() else { warmup = nil; return .vision }
         guard !Task.isCancelled, generation == link.sessionGeneration,
@@ -171,7 +172,7 @@ extension StreamLink: AccountSession {}
         let end = clock() + 82
         var until = clock() + 12
         while clock() < end && clock() < until {
-            guard !Task.isCancelled, link.info.ready, link.info.console,
+            guard !Task.isCancelled, link.info.canNavigate,
                   link.sessionGeneration == generation else { return .interrupted }
             guard let bytes = await link.accountFrame(id,generation) else {
                 if !(await link.accountValid(id,generation)) { return .interrupted }
@@ -179,7 +180,7 @@ extension StreamLink: AccountSession {}
                 continue
             }
             guard let reading = await recognize(bytes, route.openedNew || route.last == nil) else { return .vision }
-            guard !Task.isCancelled, generation == link.sessionGeneration, link.info.ready, link.info.console,
+            guard !Task.isCancelled, generation == link.sessionGeneration, link.info.canNavigate,
                   await link.accountValid(id,generation), !Task.isCancelled,
                   generation == link.sessionGeneration, clock() < end else { return .interrupted }
             // A plain sign-in page is not sufficient. After it appears,

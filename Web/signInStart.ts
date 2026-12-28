@@ -30,7 +30,9 @@ export function startForSignIn(allowConfigured: boolean) {
   if (window.top !== window || location.protocol !== "app:" || location.hostname !== "." || location.port || !location.href.startsWith("app://./")) return "cancel";
   const page = /^\/(en|zh|zht|pt|jp)\/home\/?$/.exec(location.pathname);
   if (!page) return "cancel";
-  if (document.hidden || !document.hasFocus() || document.querySelector('[role="dialog"], .loading, [aria-busy="true"]') ||
+  // Invoked only on the managed home page for a pending owner request.
+  // A background Electron window can still have a fully rendered list.
+  if (document.pointerLockElement || document.querySelector('[role="dialog"], .loading, [aria-busy="true"]') ||
       document.activeElement?.closest('input, textarea, [role="textbox"], [contenteditable="true"]')) return "wait";
   const all = Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
     .filter(b => startLabels.has(title(b)) && b.isConnected && b.getClientRects().length);

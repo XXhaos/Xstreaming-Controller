@@ -189,24 +189,42 @@ struct SimulatedWeType: SourceSwitching {
           try {
             window.XStreaming.send = async () => undefined;
             const first = await fixtureLink.beginAccount(4);
+            document.hasFocus = () => false;
+            window.dispatchEvent(new Event("blur"));
+            const status = fixtureLink.status(false);
+            if (!status.accountReady || status.ready || status.usable || fixtureLink.apply({A:1})) return false;
             window.XStreaming.send = async (...args) => ({...await lookup(...args), playerState: "pending"});
             const second = await fixtureLink.beginAccount(4);
             return first === "wait" && second === "wait" && fixtureLink.accountFrame(4) == null
               && !(await fixtureLink.accountStep(4, 0, 0));
           } finally { window.XStreaming.send = lookup; }
         """)
-        check(cold, "An initially missing or pending session waits without taking a frame or emitting a button")
+        check(cold, "Switching apps during startup keeps the request pending with manual controls disabled")
         let attached = try await query("return await fixtureLink.beginAccount(4)")
         check(attached, "Compiled bridge verifies a single offline React console session")
         var frames: [Data] = []
+        var metrics: [String] = []
         for _ in 0..<25 {
             try await Task.sleep(nanoseconds: 85_000_000)
             let data = try await view.evaluateJavaScript("fixtureLink.status(false); fixtureLink.accountFrame(4)") as? String
+            if metrics.count < 5 {
+                if let state = try await view.evaluateJavaScript("""
+                    (()=>{
+                      const video=document.querySelector("video");
+                      try {
+                        const item=new VideoFrame(video);
+                        const snapshot=[video.currentTime,item.timestamp,item.displayWidth].join("/");
+                        item.close();return snapshot;
+                      } catch (e) { return e.name; }
+                    })()
+                    """) as? String { metrics.append(state) }
+            }
             if let data, let bytes = Data(base64Encoded:data) { frames.append(bytes) }
             if frames.count == 2 { break }
         }
         let valid = try await query("return await fixtureLink.accountValid(4)")
-        check(valid && frames.count == 2, "Two freshly decoded frames of a generated sign-in fixture")
+        if frames.count != 2 { print("Offline video clock/timestamp/width:",metrics, "frames",frames.count) }
+        check(valid && frames.count == 2, "Two fresh sign-in frames after focus loss in the compiled bridge")
         let stopped = try await view.evaluateJavaScript("fixtureLink.endAccount(4); fixtureLink.accountFrame(4) === null")
         check(stopped as? Bool == true, "No further account frames after release")
         _ = try await view.evaluateJavaScript("fixtureLink.dispose(); true")
@@ -265,7 +283,7 @@ struct SimulatedWeType: SourceSwitching {
             if path == "home/" || path == "xcloud/" {
                 let inert = try await view.evaluateJavaScript("(" + stream + ") === null && counters.starts === 0 && counters.prefs === 0")
                 check(inert as? Bool == true && view.url?.absoluteString == target, "No start, navigation or preference changes on " + path)
-                let result = try await view.evaluateJavaScript("(" + command + ")(true)")
+                let result = try await view.evaluateJavaScript("document.hasFocus = () => false; (" + command + ")(true)")
                 let counts = try await view.evaluateJavaScript("[counters.starts, counters.prefs]") as? [Int]
                 if path == "home/" {
                     check(result as? String == "started" && counts == [1, 0], "Explicit command uses the single primary action, never the preference")

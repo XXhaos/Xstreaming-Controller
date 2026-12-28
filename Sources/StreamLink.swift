@@ -8,8 +8,14 @@ struct StreamInfo: Equatable {
     var native = false
     var console = false
     var ownerStop: OwnerStop = .blocked
+    // The renderer may still have a verified, usable console player while
+    // the interactive overlay is paused. This never grants manual input.
+    var accountReady = false
     var ready: Bool { phase == "ready" }
     var toolsAvailable: Bool { ready || phase == "unmapped" }
+    var canNavigate: Bool {
+        console && accountReady && !keys.isEmpty && (ready || phase == "paused")
+    }
 }
 
 enum InputFilter {
@@ -133,7 +139,7 @@ final class StreamLink {
             return
         }
         guard !inFlight else {
-            if ProcessInfo.processInfo.systemUptime - lastActivity > 0.75 && info.toolsAvailable { pause() }
+            if now - lastActivity > 0.75 && (info.toolsAvailable || info.canNavigate) { pause(stale: true) }
             return
         }
         if object == nil {
@@ -162,7 +168,7 @@ final class StreamLink {
                 let ownerStop = StreamInfo.OwnerStop(rawValue: status["ownerStop"] as? String ?? "") ?? .blocked
                 self.publish(StreamInfo(phase: state, frame: box, keys: keys.filter { InputFilter.all.contains($0.key) },
                                         native: status["native"] as? Bool ?? false, console: status["console"] as? Bool ?? false,
-                                        ownerStop: ownerStop))
+                                        ownerStop: ownerStop, accountReady: status["accountReady"] as? Bool == true))
             }
         } else if let session {
             probe(session: session, pass: pass)
@@ -203,7 +209,7 @@ final class StreamLink {
                 if local.count == 1, let page = local.first, let target = page["targetId"] as? String {
                     switch InputFilter.route(page["url"] as? String ?? "") {
                     case "xcloud": self.signInStart?.issue = .cloud
-                    case "home" where self.foreground:
+                    case "home":
                         self.trySignInStart(target, intent:intent, pass:pass)
                         return
                     default: break
@@ -234,7 +240,7 @@ final class StreamLink {
                 self.inFlight = false
                 return
             }
-            guard self.epoch == pass, !self.closed, self.foreground, self.signInStart?.id == intent.id,
+            guard self.epoch == pass, !self.closed, self.signInStart?.id == intent.id,
                   intent.current(self.now) else {
                 self.pipe.request(.detach,["sessionId":token])
                 self.inFlight = false
@@ -356,8 +362,8 @@ final class StreamLink {
 
     @MainActor private func accountCall(_ name: String, id: Int, generation: Int, step: GuideStep? = nil, row: Int = 0) async -> Any? {
         func safe() -> Bool {
-            !closed && !Task.isCancelled && epoch == generation && info.console && foreground &&
-                info.ready && pressure.isEmpty && now - lastActivity < 0.7
+            !closed && !Task.isCancelled && epoch == generation && info.canNavigate &&
+                pressure.isEmpty && now - lastActivity < 0.7
         }
         guard safe(), let session, let object else { return nil }
         let result = await value(name, session, object, id, step: step, row: row)
@@ -531,9 +537,12 @@ final class StreamLink {
         if let session, let object { call("release", session: session, object: object) }
     }
 
-    func pause() {
+    func pause(stale: Bool = false) {
         release()
-        if info.toolsAvailable { var next = info; next.phase = "paused"; publish(next) }
+        var next = info
+        if next.toolsAvailable { next.phase = "paused" }
+        if stale { next.accountReady = false }
+        publish(next)
     }
 
     private func detach() {

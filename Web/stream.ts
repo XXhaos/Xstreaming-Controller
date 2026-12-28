@@ -70,24 +70,39 @@ export function openStream() {
 
   const usable = () => document.hasFocus() && !document.hidden && unobstructed();
   const eligible = () => usable() && player._config?.input_legacykeyboard === true;
+  // Only an explicit, session-verified menu operation may hold one of the
+  // five navigation buttons when the ordinary overlay is inactive.
+  const navigationReady = () => unobstructed() && player._config?.input_legacykeyboard === true &&
+    performance.now() - heartbeat <= 1200 && livePlayer(holder) === player;
+  let account: ReturnType<typeof accountActions>;
   const pad = connectVirtualKeyboard(player, {
-    eligible, nativeState: () => (window as Window & { gpState?: InputFrame }).gpState,
+    eligible: () => eligible() || (account.tapping && navigationReady()),
+    nativeState: () => (window as Window & { gpState?: InputFrame }).gpState,
   });
-  const account = accountActions(holder, player, pad, () => eligible() && performance.now() - heartbeat <= 1200);
+  account = accountActions(holder, player, pad, navigationReady);
   const interrupt = (e: Event) => { if (e.isTrusted) account.cancel(); };
   const physical = (event: KeyboardEvent) => {
-    if (event.isTrusted && !closed) { account.cancel(); pad.physicalChanged(event.key); }
+    if (!event.isTrusted || closed) return;
+    // macOS can deliver Command before consuming the app switch shortcut.
+    // Still let the original keyboard state veto any actual mapped input.
+    if (event.key !== "Meta" && !(event.metaKey && event.key === "Tab")) account.cancel();
+    pad.physicalChanged(event.key);
   };
   const release = () => { account.cancel(); pad.release(); };
+  const loseFocus = () => {
+    frames.clear();
+    if (!account.tapping) pad.release();
+    account.check();
+  };
   function dispose() {
     if (closed) return;
     closed = true;
     normalStop = undefined;
     frames.clear();
     clearInterval(timer);
-    window.removeEventListener("blur", release);
+    window.removeEventListener("blur", loseFocus);
     window.removeEventListener("pagehide", dispose);
-    document.removeEventListener("visibilitychange", release);
+    document.removeEventListener("visibilitychange", loseFocus);
     document.removeEventListener("pointerlockchange", release);
     window.removeEventListener("keydown", physical);
     window.removeEventListener("keyup", physical);
@@ -96,15 +111,15 @@ export function openStream() {
     pad.dispose();
   }
   window.addEventListener("pointerdown", interrupt, true);
-  window.addEventListener("blur", release);
+  window.addEventListener("blur", loseFocus);
   window.addEventListener("pagehide", dispose);
-  document.addEventListener("visibilitychange", release);
+  document.addEventListener("visibilitychange", loseFocus);
   document.addEventListener("pointerlockchange", release);
   window.addEventListener("keydown", physical);
   window.addEventListener("keyup", physical);
   const timer = setInterval(() => {
     if (!attached() || !pad.mappingCurrent() || performance.now() - heartbeat > 1200) dispose();
-    else if (!eligible()) pad.release();
+    else if (!eligible() && !account.tapping) pad.release();
     account.check();
     if (frames.size && !usable()) frames.clear();
     for (const [id, frame] of frames) if (performance.now() > frame.expiry) forgetFrame(id);
@@ -118,6 +133,7 @@ export function openStream() {
       const clear = unobstructed();
       const usableNow = clear && document.hasFocus() && !document.hidden;
       const ready = usableNow && player._config?.input_legacykeyboard === true;
+      account.check();
       if (document.getElementById("actionBar")) {
         // The original page unmounts its action bar after five idle seconds.
         // Retain only this connected player's normal callback until disposal.
@@ -125,8 +141,9 @@ export function openStream() {
       }
       // The host repeats neutral state on every idle heartbeat. This covers
       // a lost release even if later status requests still get through.
-      if (!ready || !holding && !account.tapping) pad.release();
+      if (!account.tapping && (!ready || !holding)) pad.release();
       return {
+        accountReady: account.isConsole && navigationReady(),
         ready, console: account.isConsole, usable: usableNow, keys: player._config.input_legacykeyboard === true ? pad.keys : {}, native: player._gamepad_kernal === "Native",
         ownerStop: clear ? "ready" : document.querySelector(".loading") ? "loading" : "blocked",
         locked: !!document.pointerLockElement, x: window.screenX,
@@ -136,6 +153,7 @@ export function openStream() {
     },
     apply(data: Pressures) {
       if (performance.now() - heartbeat > 1200) { dispose(); return false; }
+      if (!eligible()) { loseFocus(); return false; }
       account.cancel();
       return pad.apply(data);
     },

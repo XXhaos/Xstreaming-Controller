@@ -51,14 +51,14 @@ export function sameMenu(before: Uint8ClampedArray, after: Uint8ClampedArray, ro
   return changed < (y1 - y0) * 114 * (row ? 0.012 : 0.05);
 }
 
-function sample(video: HTMLVideoElement, encode: boolean) {
+function sample(video: HTMLVideoElement, encode: boolean, frame?: VideoFrame) {
   if (video.videoWidth < 640 || video.videoHeight < 360 || !Number.isFinite(video.currentTime)) return;
   const canvas = document.createElement("canvas");
   canvas.width = 1280; canvas.height = 720;
   try {
     const ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
     if (!ctx) return;
-    ctx.drawImage(video, 0, 0, 1280, 720);
+    ctx.drawImage(frame ?? video, 0, 0, 1280, 720);
     const data = encode ? canvas.toDataURL("image/jpeg", 0.92) : "";
     if (encode && (!data.startsWith("data:image/jpeg;base64,") || data.length > 1700000)) return;
     ctx.drawImage(canvas, 0, 0, 420, 720, 0, 0, 140, 240);
@@ -79,7 +79,10 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
   let source: MediaProvider | null = null;
   let sessionId: string | undefined;
   let lastFrame = -1, decoded = -1;
+  let lastTimestamp: number | undefined;
   let callback: number | undefined;
+  let finishTap: (() => void) | undefined;
+  let releaseAt = 0;
   const neutral = (state?: InputFrame) => !state ||
     (buttons.every(b => !state[b]) && axes.every(a => Math.abs(state[a] || 0) < 0.18));
   function idle() {
@@ -94,9 +97,11 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
     opening = undefined;
     if (video && callback !== undefined) video.cancelVideoFrameCallback(callback);
     callback = undefined; decoded = lastFrame = -1;
+    lastTimestamp = undefined;
     pending = active = until = taps = selections = 0;
     last = video = sessionId = undefined; source = null; lastTime = -1;
     if (tapping) { tapping = false; pad.release(); }
+    finishTap?.();
   }
   function watchFrame(element: HTMLVideoElement, n: number) {
     if (typeof element.requestVideoFrameCallback !== "function") return;
@@ -190,14 +195,35 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
     }
   }
   function frame(n: number) {
-    if (!valid(n) || !video || tapping || (callback !== undefined && decoded <= lastFrame)) return null;
-    const image = sample(video, true);
-    if (!image || image.time <= lastTime) return null;
-    // Preparation is bounded separately. Only the first decoded frame
-    // starts the navigation budget. Later reads do not extend it.
-    if (lastTime < 0) until = performance.now() + 85000;
-    last = image.pixels; lastTime = image.time; lastFrame = decoded; stamp = performance.now();
-    return image.data;
+    if (!valid(n) || !video || tapping || video.currentTime <= lastTime) return null;
+    const presented = callback !== undefined && decoded > lastFrame;
+    // When the macOS window is covered, Chromium may stop compositor
+    // callbacks even though the stream is decoding. Compare timestamps on
+    // the actual image being sampled, never count a ticking clock alone.
+    let imageFrame: VideoFrame | undefined;
+    if (typeof VideoFrame === "function") {
+      try { imageFrame = new VideoFrame(video); } catch { /* require presentation evidence below */ }
+    }
+    try {
+      // Some WebKit MediaStreams expose a constant zero timestamp. For
+      // those, require a fresh presentation callback for each observation.
+      const timestamp = imageFrame && imageFrame.timestamp > 0 && Number.isFinite(imageFrame.timestamp)
+        ? imageFrame.timestamp : undefined;
+      if (timestamp !== undefined) {
+        if (lastTimestamp === undefined && !presented) { lastTimestamp = timestamp; return null; }
+        if (lastTimestamp !== undefined && timestamp <= lastTimestamp) return null;
+      } else if (!presented) {
+        return null;
+      }
+      const image = sample(video, true, imageFrame);
+      if (!image || image.time <= lastTime) return null;
+      // Preparation is bounded separately. Only the first decoded frame
+      // starts the navigation budget. Later reads do not extend it.
+      if (lastTime < 0) until = performance.now() + 85000;
+      last = image.pixels; lastTime = image.time; lastFrame = decoded; lastTimestamp = timestamp;
+      stamp = performance.now();
+      return image.data;
+    } finally { imageFrame?.close(); }
   }
   async function step(n: number, index: number, row: number) {
     if (!valid(n) || !video || tapping || !Number.isInteger(index) || index < 0 || index >= steps.length ||
@@ -218,13 +244,28 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
       tapping = true; taps++;
       if (select) selections++;
       if (!pad.apply({[steps[index]]: 1})) return false;
-      await new Promise(resolve => setTimeout(resolve, 85));
+      // The native status heartbeat also completes the tap if Chromium
+      // coalesces this short timer while the window is behind another app.
+      releaseAt = performance.now() + 85;
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(done, 85);
+        function done() {
+          if (finishTap !== done) return;
+          finishTap = undefined;
+          clearTimeout(timer);
+          resolve();
+        }
+        finishTap = done;
+      });
       return valid(n);
     } catch { return false; }
     finally { if (active === n && tapping) { tapping = false; pad.release(); } }
   }
   return { begin, valid: validate, frame, step, cancel, get isConsole() { return !!id && consoleID(location.search) === id; },
     get tapping() { return tapping; },
-    check: () => { if ((active && !current()) || (opening && !stillOpening())) cancel(); },
+    check: () => {
+      if ((active && !current()) || (opening && !stillOpening())) cancel();
+      else if (tapping && performance.now() >= releaseAt) finishTap?.();
+    },
     end: (n: number) => { if (n === active || n === pending || n === opening?.n) cancel(); } };
 }

@@ -1,7 +1,7 @@
 {
   "name": "xstreaming-controller",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.5",
   "description": "macOS nonactivating controller for the unmodified XStreaming app",
   "scripts": {
     "build:web": "node Scripts/web.cjs",
@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node Scripts/test.cjs",
     "test:pages": "node Scripts/test-pages.cjs",
+    "test:background": "npm run build:web && bash Scripts/test-background.sh",
     "test:ui": "bash Scripts/test-ui.sh",
     "test:fullscreen": "bash Scripts/test-fullscreen.sh"
   },
