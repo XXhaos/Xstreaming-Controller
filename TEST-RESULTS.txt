@@ -17,4 +17,4 @@ PASS Signed image verification, read-only mount, copy comparison, universal bina
 PASS Local installation, settings page, original application hashes and tracked source comparison
 
 No live Xbox, xCloud, Telegram delivery, phone receipt, hardware gamepad or Intel runtime test.
-Ad-hoc local signatures only. No Apple notarization or remote release.
+Ad-hoc local signatures only. No Apple notarization.

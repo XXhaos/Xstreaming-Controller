@@ -4,7 +4,9 @@
 
 **v1.2.5** · macOS 13 及以上 · Apple 芯片与 Intel 通用版 · 兼容目标为 XStreaming Desktop 1.13.0
 
-**安装**　打开 `XStreaming-Controller-1.2.5-universal.dmg`，将控制器拖入「应用程序」。本次更新支持切换到其他应用后继续获取 Xbox 登录码。
+**下载**　在本仓库的 **Releases / 版本发布 → v1.2.5** 中选择 `XStreaming-Controller-1.2.5-universal.dmg`。正常安装只需要这个文件。
+
+**本版更新**　点击「获取登录码」或通过已配对的 `/signin` 发起请求后，可以切换到其他应用。菜单栏会显示任务状态，随时可以停止。
 
 [版本说明与校验](docs/releases/v1.2.5.md) · [使用指南](docs/USAGE.md) · [输入与隐私](ARCHITECTURE.md) · [测试报告](TEST-REPORT.md) · [修改记录](CHANGELOG.md)
 

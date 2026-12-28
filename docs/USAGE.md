@@ -4,7 +4,7 @@
 
 ## 下载与升级
 
-本次 Mac 安装包的文件名为 `XStreaming-Controller-1.2.5-universal.dmg`。可按[版本说明](releases/v1.2.5.md#安装与完整性)核对 SHA-256。
+从本仓库的 **Releases / 版本发布 → v1.2.5** 下载 `XStreaming-Controller-1.2.5-universal.dmg`。可按[版本说明](releases/v1.2.5.md#安装与完整性)核对 SHA-256。
 
 先退出旧版控制器，再把磁盘映像里的 **XStreaming Controller** 拖入「应用程序」。如果已有同名控制器，选择替换。推出磁盘映像，从「应用程序」启动，避免从磁盘映像重复打开。旧版的手柄位置、大小、透明度和语言设置会保留。
 
