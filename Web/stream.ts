@@ -3,6 +3,7 @@ import type { InputFrame } from "xstreaming-player/dist/Channel/Input";
 import type { Pressures } from "./lib/virtualKeyboard";
 import { copyVideoFrame, exitActions } from "./lib/streamTools";
 import { accountActions } from "./lib/account";
+import { ownerCaptureGuard } from "./lib/ownerCapture";
 import { connectVirtualKeyboard } from "./lib/playerBridge";
 
 type Player = xStreamingPlayer;
@@ -50,7 +51,8 @@ export function openStream() {
   if (!player) return null;
   const channel = player.getChannelProcessor("input");
   let closed = false;
-  const frames = new Map<number, { data: string; offset: number; expiry: number }>();
+  type Shot = { data: string; offset: number; expiry: number; owner: boolean; current: () => boolean };
+  const frames = new Map<number, Shot>();
   let stopping = false;
   let normalStop: (() => void) | undefined;
   const forgetFrame = (id: number) => { frames.delete(id); };
@@ -69,6 +71,8 @@ export function openStream() {
     !document.activeElement?.closest('input, textarea, select, [role="textbox"], [contenteditable]:not([contenteditable="false"])');
 
   const usable = () => document.hasFocus() && !document.hidden && unobstructed();
+  const ownerGuard = ownerCaptureGuard(holder, player, () =>
+    unobstructed() && performance.now() - heartbeat <= 1200 && livePlayer(holder) === player);
   const eligible = () => usable() && player._config?.input_legacykeyboard === true;
   // Only an explicit, session-verified menu operation may hold one of the
   // five navigation buttons when the ordinary overlay is inactive.
@@ -90,7 +94,7 @@ export function openStream() {
   };
   const release = () => { account.cancel(); pad.release(); };
   const loseFocus = () => {
-    frames.clear();
+    for (const [id, frame] of frames) if (!frame.owner) forgetFrame(id);
     if (!account.tapping) pad.release();
     account.check();
   };
@@ -121,8 +125,7 @@ export function openStream() {
     if (!attached() || !pad.mappingCurrent() || performance.now() - heartbeat > 1200) dispose();
     else if (!eligible() && !account.tapping) pad.release();
     account.check();
-    if (frames.size && !usable()) frames.clear();
-    for (const [id, frame] of frames) if (performance.now() > frame.expiry) forgetFrame(id);
+    for (const [id, frame] of frames) if (!frame.current() || performance.now() > frame.expiry) forgetFrame(id);
   }, 120);
   return {
     status(holding = true) {
@@ -162,12 +165,18 @@ export function openStream() {
     accountFrame: account.frame,
     accountStep: account.step,
     endAccount: account.end,
-    async capture(id: number) {
+    async capture(id: number, fromOwner = false) {
       if (!Number.isSafeInteger(id) || id < 1 || frames.has(id) || frames.size >= 3) return 0;
+      const owner = fromOwner === true;
+      // The foreground shutter still draws synchronously on mouse-down.
+      // A background request can only read this exact, verified session.
+      const allowed = owner ? await ownerGuard() : usable;
+      if (allowed === "wait") return -1;
+      if (!allowed || !allowed() || frames.has(id) || frames.size >= 3) return 0;
       const started = performance.now();
-      const frame = { data: "", offset: 0, expiry: started + 7500 };
+      const frame: Shot = { data: "", offset: 0, expiry: started + 7500, owner, current: allowed };
       frames.set(id, frame);
-      const current = () => frames.get(id) === frame && usable() && performance.now() - heartbeat <= 1200;
+      const current = () => frames.get(id) === frame && allowed() && performance.now() - heartbeat <= 1200;
       try {
         // A decoded image is locked on the first synchronous draw. Only a
         // missing video frame can be retried, never an already captured image.
@@ -187,7 +196,8 @@ export function openStream() {
     },
     nextFramePart(id: number) {
       const frame = frames.get(id);
-      if (!frame || !frame.data || !usable() || performance.now() > frame.expiry) { forgetFrame(id); return ""; }
+      if (!frame || !frame.data || !frame.current() || performance.now() > frame.expiry ||
+          performance.now() - heartbeat > 1200) { forgetFrame(id); return ""; }
       const part = frame.data.slice(frame.offset, frame.offset + 512 * 1024);
       frame.offset += part.length;
       if (frame.offset === frame.data.length) forgetFrame(id);

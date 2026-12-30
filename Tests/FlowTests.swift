@@ -40,6 +40,7 @@ final class PrivatePipe {
     var secondPage = false
     var scans = 0, attachments = 0, scripts = 0, exits = 0, captures = 0, forget = 0, chunkReads = 0
     var seenIDs = Set<Int>()
+    var ownerCaptures = 0
     var acceptsClose = true
     var controls = true
     var accountCalls = 0
@@ -107,7 +108,8 @@ final class PrivatePipe {
             } else if command.contains("this.apply") {
                 manualPresses += 1
                 answer(true)
-            } else if command.contains("this.capture(id)") {
+            } else if command.contains("this.capture(id)") || command.contains("this.capture(id,true)") {
+                if command.contains("this.capture(id,true)") { ownerCaptures += 1 }
                 guard params["awaitPromise"] as? Bool == true,
                       let id = (params["arguments"] as? [JSONObject])?.first?["value"] as? Int,
                       id > 0, seenIDs.insert(id).inserted else { fatalError("missing isolated frame ID") }
@@ -178,6 +180,20 @@ final class PrivatePipe {
         require(partial == nil && pipe.remaining.isEmpty && pipe.forget == 2, "mid-transfer session change cancels and discards frame")
         pipe.controls = false
         require(await wait(1) { link.info.toolsAvailable && !link.info.ready }, "toolbar remains available without mapped input")
+        pipe.installation.active = false
+        require(await wait(1) { link.info.phase == "paused" && link.info.ownerCanCapture }, "unfocused player allows only an owner capture")
+        let deniedHidden = await link.copyFrame(generation:epoch, available:{ true })
+        require(deniedHidden == nil && pipe.ownerCaptures == 0, "hidden player rejects manual capture")
+        let remoteImage = await link.copyFrame(generation:epoch, fromOwner:true, available:{ true })
+        require(remoteImage == pipe.bytes && pipe.ownerCaptures == 1 && pipe.starts == 0 &&
+                pipe.manualPresses == 0 && pipe.accountCalls == 0, "owner capture uses video without gamepad, launch or account navigation")
+        pipe.loading = true
+        require(await wait(1) { !link.info.ownerCanCapture }, "owner capture blocked by loading state")
+        let blockedShot = await link.copyFrame(generation:epoch, fromOwner:true, available:{ true })
+        require(blockedShot == nil && pipe.ownerCaptures == 1, "loading player cannot be captured")
+        pipe.loading = false
+        pipe.installation.active = true
+        require(await wait(1) { link.info.toolsAvailable }, "foreground player resumed after read-only screenshot")
         pipe.holdStatus = true
         require(await wait(1) { pipe.deferred != nil }, "in-flight status fixture")
         link.disconnectAndQuit()
@@ -186,7 +202,8 @@ final class PrivatePipe {
         require(pipe.exits == 1 && pipe.application?.exits == 0, "disconnect happens once before quit")
         require(await wait(4) { pipe.application?.exits == 1 } && pipe.attachments == 1 && pipe.scripts == 1, "exit follows stable return to home, no reconnection")
         let stale = await link.copyFrame(generation: epoch, available: { true })
-        require(stale == nil && pipe.captures == 2, "old session cannot capture after disconnect")
+        let staleOwner = await link.copyFrame(generation:epoch, fromOwner:true, available:{ true })
+        require(stale == nil && staleOwner == nil && pipe.captures == 3, "old session cannot capture after disconnect")
         link.close()
         require(pipe.closed, "flush and close simulation")
         let manual = try instance()

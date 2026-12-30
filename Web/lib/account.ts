@@ -14,7 +14,7 @@ type Fiber = { return?: Fiber; memoizedState?: Hook; alternate?: Fiber };
 
 // 1.13.0 stores its connection status and session ID immediately after the
 // xPlayer state. Read only this holder's own player, never the account store.
-function sessionOnPage(holder: HTMLElement, player: xStreamingPlayer) {
+export function sessionOnPage(holder: HTMLElement, player: xStreamingPlayer) {
   const key = Object.keys(holder).find(k => k.startsWith("__reactFiber$"));
   if (!key) return;
   let node = (holder as unknown as Record<string, Fiber>)[key] as Fiber | undefined;
@@ -31,7 +31,7 @@ function sessionOnPage(holder: HTMLElement, player: xStreamingPlayer) {
 }
 
 type LocalSession = { id?: string; target?: string; playerState?: string; type?: string };
-type IPC = { XStreaming?: { send: (channel: "streaming", action: "getPlayerState",
+export type IPC = { XStreaming?: { send: (channel: "streaming", action: "getPlayerState",
   data: { sessionId: string }) => Promise<LocalSession | undefined> } };
 type Pad = ReturnType<typeof connectVirtualKeyboard>;
 // Mirrors GuideStep. The overlay is never given access to these primitives.

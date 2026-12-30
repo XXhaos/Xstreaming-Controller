@@ -1,0 +1,25 @@
+XStreaming Controller 1.2.6 (10) · 2026-12-30
+macOS 27.2.1 · Apple silicon · XStreaming Desktop 1.13.0 · Xbox Series S
+
+REPRO 1.2.5 stopped at an open Guide after 18 undetermined frames
+PASS Recovered from an already open Guide
+PASS Cold start 1 from Home, one request, one Guide, two verified selections, matching frames, 13.684 s navigation
+PASS Cold start 2 from Home, one request, one Guide, two verified selections, matching frames, 12.497 s navigation
+PASS Local paired-caller fixture with a live console, one reply, isolated pasteboard, 70.623 s including startup
+PASS Left the sign-in screen and disconnected the test stream
+
+PASS TypeScript type check, 48/48 JS tests
+PASS Swift core 171, transfer 308, companion 66, session flow 93, account and Vision 238
+PASS Anonymous pipe framing, timeouts, child exit and cleanup
+PASS 82 native panel and WebKit checks
+PASS 63 portable page checks and 63 HeroUI checks with packaged scripts
+PASS 4 gamepad replays, 65 packets each, no keyboard, mouse or pointer packets
+PASS 5 background checks including an unfocused and hidden Electron window, toolbar isolation and cancellation
+PASS 27 private companion tests with local mocks
+PASS DMG verification, read-only mount, copy comparison, universal binary and bundle checks
+PASS Original application hashes and tracked source comparison
+PASS Standalone background tests from a clean source archive, four installed web resources reproduced
+PASS Missing fixtures and premature zero-status Electron exit fail the test runner
+
+No code submission, real Telegram delivery, phone receipt, live xCloud, hardware gamepad or Intel runtime test.
+Ad-hoc local signatures only. No Apple notarization.

@@ -3,17 +3,36 @@
 import AppKit
 
 final class FloorpLink: @unchecked Sendable {
-    enum Operation { case signIn, stop }
+    enum Operation { case signIn, stop, screenshot, upload }
     enum Failure { case busy, missing, external, launch, selectConsole, cloud, timeout, mapping, connection,
-                        interrupted, menu, login, restriction, vision, transfer, restore, video, canceled, disconnect }
+                        interrupted, menu, login, restriction, vision, transfer, restore, video, canceled, disconnect, noStream }
     enum StopReply { case stopped, quit, idle }
     static let request = FloorpLink()
-    static func ticketPending(operation: Operation = .signIn) -> Bool { operation == .signIn && request.alive }
-    static func take(_ operation: Operation = .signIn) -> FloorpLink? { operation == .signIn ? request : nil }
+    static var shot: FloorpLink?
+    static var received: [(Data, Bool)] = []
+    static func ticketPending(operation: Operation = .signIn) -> Bool {
+        operation == .screenshot ? shot?.alive == true : operation == .signIn && request.alive
+    }
+    static func take(_ operation: Operation = .signIn) -> FloorpLink? {
+        operation == .screenshot ? shot : operation == .signIn ? request : nil
+    }
+    static func shareScreenshot(_ png: Data, result: CaptureResult, caller: FloorpLink?) async -> ScreenshotDelivery {
+        precondition(result.outcome == .copied && result.restored)
+        if let caller {
+            precondition(caller === shot && caller.operation == .screenshot && caller.alive)
+            caller.alive = false
+        }
+        received.append((png, caller != nil))
+        return .sent
+    }
     var operation = Operation.signIn
     var alive = true
     var outputs = 0
-    func fail(_ reason: Failure) { print("FAIL background request", reason); exit(1) }
+    var refusedIdle = false
+    func fail(_ reason: Failure) {
+        if operation == .screenshot && reason == .noStream { refusedIdle = true; alive = false; return }
+        print("FAIL background request", reason); exit(1)
+    }
     func stopped(_ reply: StopReply) { fatalError("Unexpected disconnect") }
     func deliver(_ code: DeviceCode, result: CaptureResult) {
         precondition(alive && code == DeviceCode("TEST1234") && result.outcome == .copied && result.restored)
@@ -145,5 +164,50 @@ private struct FixtureSources: SourceSwitching {
         precondition(!menu.items.contains(where: { $0.action == action }) && pipe.images == 4 &&
                      !queue.busy && board.string(forType:.string) == nil && FloorpLink.request.outputs == 1)
         print("PASS Menu cancellation after blur prevents further reads, copies or replies")
+        let bitmap = NSBitmapImageRep(data:login)!
+        let png = bitmap.representation(using:.png,properties:[:])!
+        pipe.bytes = png
+        func requestShot() -> FloorpLink {
+            let caller = FloorpLink()
+            caller.operation = .screenshot
+            FloorpLink.shot = caller
+            controller.checkInstallation()
+            return caller
+        }
+        func waitUntil(_ done: () -> Bool) async {
+            let end = ProcessInfo.processInfo.systemUptime + 12
+            while !done() && ProcessInfo.processInfo.systemUptime < end {
+                try? await Task.sleep(nanoseconds:30_000_000)
+            }
+            precondition(done())
+        }
+        let priorActions = pipe.accountCalls
+        let remote = requestShot()
+        await waitUntil { FloorpLink.received.count == 1 }
+        precondition(!remote.alive && !remote.refusedIdle && pipe.ownerCaptures == 1 &&
+                     FloorpLink.received[0].1 && FloorpLink.received[0].0 == png &&
+                     board.data(forType:.png) == png && pipe.accountCalls == priorActions && !link.foreground)
+        print("PASS one hidden stream frame goes to both the isolated pasteboard and the owner request")
+        pipe.installation.active = true
+        await waitUntil { controller.panel.isVisible && link.info.ready }
+        board.clearContents()
+        controller.padPage.message?("capture",2)
+        await waitUntil { FloorpLink.received.count == 2 }
+        precondition(!FloorpLink.received[1].1 && FloorpLink.received[1].0 == png &&
+                     board.data(forType:.png) == png && pipe.captures == 2 && pipe.ownerCaptures == 1 &&
+                     pipe.accountCalls == priorActions && pipe.manualPresses == 0 && pipe.starts == 1)
+        print("PASS manual capture transfers the same PNG without an owner command or navigation")
+        let before = board.changeCount
+        pipe.route = "home"; pipe.playback = false
+        await waitUntil { link.info.phase == "waiting" }
+        let home = requestShot()
+        await waitUntil { !home.alive }
+        precondition(home.refusedIdle && pipe.starts == 1 && pipe.captures == 2 && board.changeCount == before)
+        pipe.onExit?()
+        let idle = requestShot()
+        await waitUntil { !idle.alive }
+        precondition(idle.refusedIdle && controller.link == nil && pipe.starts == 1 &&
+                     board.changeCount == before && FloorpLink.received.count == 2)
+        print("PASS neither an idle player nor a closed one is started by the screenshot command")
     }
 }

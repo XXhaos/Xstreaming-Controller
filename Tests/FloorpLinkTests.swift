@@ -5,6 +5,7 @@ import Darwin
 /// access a launch agent, player, pasteboard, Telegram or the user's pairing.
 @main enum LocalLinkTests {
     static var count = 0
+    static let large = Data([137,80,78,71,13,10,26,10]) + Data(repeating:0x31,count:3_100_011)
     static func check(_ ok: Bool, _ title: String) {
         guard ok else { print("FAIL companion " + title); exit(1) }
         count += 1
@@ -12,12 +13,32 @@ import Darwin
     static func client(_ folder: URL, _ mode: String) {
         let peer = mode == "wrong" ? getpid() : getppid()
         let isStop = mode.hasPrefix("stop")
-        let link = FloorpLink.connectToBot(folder,owner:peer,operation:isStop ? .stop : .signIn)
-        if ["wrong","malformed","extra","eof","stopExtra","stopSignIn","stopShort"].contains(mode) {
+        let operation: FloorpLink.Operation = mode.hasPrefix("shot") ? .screenshot :
+            mode.hasPrefix("upload") ? .upload : isStop ? .stop : .signIn
+        let link = FloorpLink.connectToBot(folder,owner:peer,operation:operation)
+        if ["wrong","malformed","extra","eof","stopExtra","stopSignIn","stopShort","shotExtra","uploadBad"].contains(mode) {
             check(link == nil, "reject invalid request " + mode)
             return
         }
         guard let link else { print("FAIL companion authenticated connection"); exit(1) }
+        if mode == "signinImage" || mode == "stopImage" {
+            check(link.sendImage(large,result:CaptureResult(.copied)) == .rejected,"no image via text operation")
+            return
+        }
+        if operation == .screenshot || operation == .upload {
+            if mode == "shotIdle" { link.fail(.noStream); return }
+            if mode == "shotCode" { link.deliver(DeviceCode("TEST1234")!,result:CaptureResult(.copied)); return }
+            if mode == "uploadBadData" {
+                check(link.sendImage(Data([3]),result:CaptureResult(.copied)) == .rejected,"require PNG header")
+                return
+            }
+            let result = mode == "shotKept" ? CaptureResult(.newerCopy) : mode == "uploadFailed" ?
+                CaptureResult(.write,restored:false) : CaptureResult(.copied)
+            let expected: ScreenshotDelivery = mode == "shotMissing" || mode == "uploadUnknown" ? .unconfirmed :
+                mode == "shotRejected" ? .rejected : .sent
+            check(link.sendImage(large,result:result) == expected && !link.alive,"receipt and single-use image")
+            return
+        }
         if isStop {
             check(link.operation == .stop, "separate stop channel")
             switch mode {
@@ -61,6 +82,8 @@ import Darwin
         defer { try? fm.removeItem(at:dir) }
         try scenario(dir, operation:.signIn)
         try scenario(dir, operation:.stop)
+        try scenario(dir, operation:.screenshot)
+        try scenario(dir, operation:.upload)
         print("PASS local companion: \(count) checks using disposable processes")
     }
     static func scenario(_ dir: URL, operation: FloorpLink.Operation) throws {
@@ -94,12 +117,19 @@ import Darwin
         check(!FloorpLink.ticketPending(in:dir,operation:operation == .stop ? .signIn : .stop), "no cross-channel detection")
         var duration = timeval(tv_sec:5,tv_usec:0)
         check(setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&duration,socklen_t(MemoryLayout.size(ofValue:duration))) == 0,"bounded read")
-        let cases = operation == .stop ? [
+        let cases = operation == .screenshot ? [
+            ("shotIdle","ERR noStream\n"),("shotCode","ERR canceled\n"),("shotExtra",""),
+            ("shotOk","copied 1"),("shotKept","kept 1"),("shotRejected","copied 1"),("shotMissing","copied 1")
+        ] : operation == .upload ? [
+            ("uploadBad",""),("uploadBadData","ERR canceled\n"),("uploadOk","copied 1"),
+            ("uploadFailed","failed 0"),("uploadUnknown","copied 1")
+        ] : operation == .stop ? [
+            ("stopImage","ERR canceled\n"),
             ("stop","OK STOPPED\n"),("stopIdle","OK IDLE\n"),("stopQuit","OK QUIT\n"),
             ("stopFail","ERR disconnect\n"),("stopExternal","ERR external\n"),("stopWrongReply","ERR canceled\n"),
             ("stopExtra",""),("stopSignIn",""),("stopShort","")
         ] : [
-            ("wrongReply","ERR canceled\n"),
+            ("wrongReply","ERR canceled\n"),("signinImage","ERR canceled\n"),
             ("wrong",""),("malformed",""),("extra",""),("eof",""),
             ("write","ERR transfer\n"),("restore","ERR restore\n"),("changed","OK TEST1234 changed\n"),
             ("kept","OK TEST1234 kept\n"),("changedRestore","ERR restore\n"),
@@ -114,6 +144,7 @@ import Darwin
             let conn = accept(fd,nil,nil)
             check(conn >= 0,"accept " + mode)
             let frames = ["malformed":"XSC1 OTHER!\n", "extra":"XSC1 SIGNIN\nX",
+                          "shotExtra":"XSC1 SCREENSHOT\nX", "uploadBad":"XSC1 SCREENSHOT\n",
                           "stopExtra":"XSC1 STOP\nX", "stopSignIn":"XSC1 SIGNIN\n", "stopShort":"XSC1 ST"]
             let frame = frames[mode] ?? operation.frame
             if mode == "eof" { shutdown(conn,SHUT_WR) }
@@ -121,16 +152,22 @@ import Darwin
                 _ = frame.utf8CString.withUnsafeBytes { send(conn,$0.baseAddress,$0.count-1,0) }
                 if mode == "stopShort" { shutdown(conn,SHUT_WR) }
             }
-            var data = [UInt8](repeating:0,count:128)
+            var data = [UInt8](repeating:0,count:32768)
             var response = Data()
             while true {
                 let n = recv(conn,&data,data.count,0)
                 if n <= 0 { break }
                 response.append(contentsOf:data.prefix(n))
             }
+            if expected.hasSuffix(" 1") || expected.hasSuffix(" 0") {
+                check(response == Data("PNG \(large.count) \(expected)\n".utf8) + large, "all original bytes " + mode)
+                let reply = mode == "shotMissing" ? "" : mode == "shotRejected" ? "REJECTED\n" :
+                    mode == "uploadUnknown" ? "UNKNOWN\n" : "SENT\n"
+                for byte in reply.utf8 { var piece = byte; _ = Darwin.send(conn,&piece,1,0) }
+            } else { check(String(decoding:response,as:UTF8.self) == expected,"result " + mode) }
             close(conn)
             child.waitUntilExit()
-            check(child.terminationStatus == 0 && String(decoding:response,as:UTF8.self) == expected,"result " + mode)
+            check(child.terminationStatus == 0,"client " + mode)
         }
     }
 }

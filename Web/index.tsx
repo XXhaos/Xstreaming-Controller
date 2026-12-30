@@ -130,7 +130,7 @@ function Controller() {
       </div>
     </section>
     {unbound.length > 0 && <div className="notice">{choose("以下控件未在原版键盘映射中绑定", "Unbound in XStreaming’s keyboard mapping")} · {unbound.join(", ")}</div>}
-    <footer>{choose("串流时点“获取登录码”，自动打开登录页并通过微信输入法复制代码。手动操作不会发送 Bot 消息。3 秒内点两次“关闭”可断开串流并退出原版。", "Get sign-in code opens Xbox sign-in and copies the code via WeType without messaging the bot. Click Close twice within 3 seconds to disconnect and quit XStreaming.")}</footer>
+    <footer>{choose("“截屏”会通过微信输入法复制原图，并发到已配对的 Telegram 私聊。手动获取登录码只在本机处理。3 秒内点两次“关闭”可断开串流并退出原版。", "Capture copies the original via WeType and sends it to your paired Telegram chat. Manual sign-in codes stay local. Click Close twice within 3 seconds to disconnect and quit XStreaming.")}</footer>
   </main>;
 }
 

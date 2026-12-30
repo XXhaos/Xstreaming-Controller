@@ -73,6 +73,16 @@ app.whenReady().then(async()=>{
   await wait(300);
   await observe("occluded");
   assert.equal(await evaluate("offlineBridge.endAccount(4); offlineBridge.accountFrame(4)===null"),true);
+  const photo=await evaluate(`(async()=>{
+    offlineBridge.status(false);
+    const manual=await offlineBridge.capture(80);
+    const length=await offlineBridge.capture(81,true);
+    const first=offlineBridge.nextFramePart(81);
+    return {manual,length,png:first.startsWith("iVBORw0KGgo"),focus:document.hasFocus(),hidden:document.hidden};
+  })()`);
+  assert.equal(photo.manual,0);
+  assert.ok(photo.length>1000 && photo.png && !photo.focus && photo.hidden);
+  console.log("PASS owner screenshot from a hidden player without focus or manual access");
   await evaluate("offlineBridge.dispose(); true");
   assert.equal(win.isFocused(),false);
   win.destroy();

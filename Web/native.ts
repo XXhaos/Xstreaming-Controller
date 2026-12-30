@@ -60,7 +60,7 @@ const labels = {
   login: ["正在等待并核对 Xbox 登录码…", "Waiting for and checking the Xbox sign-in code…"],
   capture: ["截屏", "Capture"],
   copying: ["同步中", "Syncing"],
-  capture_hint: ["按下即截取游戏画面，后台通过微信输入法处理", "Capture now and process with WeType in the background"],
+  capture_hint: ["截取游戏原图，通过微信输入法复制，并发送给已配对的 Telegram 私聊", "Copy the game frame via WeType and send the original to your paired Telegram chat"],
   close: ["关闭", "Close"],
   close_hint: ["3 秒内点击两次，断开串流并退出 XStreaming", "Click twice within 3 seconds to disconnect and quit XStreaming"],
   confirm: ["确认关闭", "Confirm"],

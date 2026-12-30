@@ -308,6 +308,7 @@ private final class TestSources: SourceSwitching {
         for conflict in [false, true] {
             let f = Fixture()
             var shots: [Int] = []
+            var images: [Data] = []
             var results: [CaptureResult] = []
             var releases: CheckedContinuation<Void, Never>?
             for number in 1...4 {
@@ -315,7 +316,7 @@ private final class TestSources: SourceSwitching {
                     shots.append(number)
                     if number == 1 { await withCheckedContinuation { releases = $0 } }
                     return Data([UInt8(number)])
-                }, completion: { results.append($0) })
+                }, verifiedImage: { images.append($0) }, completion: { results.append($0) })
                 check(accepted == (number <= 3), "bounded three-shot queue")
             }
             while shots.count < 3 { await Task.yield() }
@@ -327,6 +328,7 @@ private final class TestSources: SourceSwitching {
             }
             releases?.resume()
             while results.count < 3 { await Task.yield() }
+            check(images == [Data([1]),Data([2]),Data([3])], "each verified original survives clipboard changes exactly once")
             let expected: [CaptureOutcome] = conflict ? [.clipboardChanged, .newerCopy, .newerCopy] : [.copied, .copied, .copied]
             check(results.map { $0.outcome } == expected && f.board.posted == (conflict ? [1] : [1, 2, 3]),
                   "independent frames are delivered in order and never overwrite a user copy")

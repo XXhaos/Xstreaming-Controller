@@ -4,7 +4,7 @@
 
 ## 构建环境
 
-使用 macOS、Xcode 命令行工具、Node.js 22 和 npm 10。可使用 Git 工作树，或解压 `XStreaming-Controller-1.2.6-source.zip`，进入 `XStreaming-Controller-1.2.6` 目录。在仓库根目录执行以下命令。首次安装需要访问 npm 软件包或已有完整缓存。构建不需要原版客户端源码、登录令牌、真实游戏账户或主机。
+使用 macOS、Xcode 命令行工具、Node.js 22 和 npm 10。可使用 Git 工作树，或解压 `XStreaming-Controller-1.2.7-source.zip`，进入 `XStreaming-Controller-1.2.7` 目录。在仓库根目录执行以下命令。首次安装需要访问 npm 软件包或已有完整缓存。构建不需要原版客户端源码、登录令牌、真实游戏账户或主机。
 
 ```sh
 npm ci

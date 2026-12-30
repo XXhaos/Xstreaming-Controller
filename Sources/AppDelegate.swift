@@ -21,6 +21,9 @@ import WebKit
     private var confirmation = CloseConfirmation()
     private var batchCount = 0
     private var batchFailure: CaptureResult?
+    private var pendingShots = 0
+    private var checkingShot = false
+    private var ownerShot: FloorpLink?
     private var accountTask: Task<Void, Never>? { didSet { updateAccountIndicator() } }
     private var deliveryID: Int? { didSet { updateAccountIndicator() } }
     private var accountActivity: NSObjectProtocol?
@@ -110,6 +113,9 @@ import WebKit
             Task { @MainActor in
                 guard let self else { return }
                 if let caller = self.floorp, !caller.alive { self.endFloorp(.interrupted) }
+                #if !QA
+                if self.link != nil { self.checkOwnerScreenshot() }
+                #endif
                 guard self.lastHold > 0,
                       ProcessInfo.processInfo.systemUptime - self.lastHold > 1.5 else { return }
                 self.releaseAll()
@@ -164,7 +170,37 @@ import WebKit
             }
             return
         }
+        checkOwnerScreenshot()
         checkSignIn()
+    }
+
+    // This entry has no path to runFloorp, launchPlayer, requestSignInStart
+    // or a virtual button. Pin the session before verifying the local peer.
+    private func checkOwnerScreenshot() {
+        guard !ending, !checkingShot, ownerShot == nil, !checkingStop, stopCaller == nil,
+              FloorpLink.ticketPending(operation:.screenshot) else { return }
+        checkingShot = true
+        let original = link
+        let generation = original?.sessionGeneration
+        let playing = original?.info.ownerCanCapture == true
+        Task { @MainActor [weak self] in
+            let caller = await Task.detached(priority:.userInitiated) { FloorpLink.take(.screenshot) }.value
+            guard let self else { return }
+            self.checkingShot = false
+            guard let caller, caller.alive, !self.ending else { return }
+            guard playing, let original, self.link === original, original.sessionGeneration == generation,
+                  original.info.ownerCanCapture else { caller.fail(.noStream); return }
+            guard !self.checkingStop, self.stopCaller == nil, !self.reconnecting,
+                  self.floorp == nil, !self.accountRunning, !self.confirmation.armed,
+                  self.pendingShots < CaptureCoordinator.capacity else { caller.fail(.busy); return }
+            self.ownerShot = caller
+            self.capture(original, caller:caller)
+        }
+    }
+
+    private func cancelOwnerShot() {
+        ownerShot?.fail(.canceled)
+        ownerShot = nil
     }
 
     private func checkSignIn() {
@@ -194,6 +230,7 @@ import WebKit
 
     private func runStop(_ caller: FloorpLink) async {
         guard caller.operation == .stop, caller.alive, !ending else { return }
+        cancelOwnerShot()
         endFloorp(.canceled)
         guard let active = link else {
             let external = NSRunningApplication.runningApplications(withBundleIdentifier:Installation.id)
@@ -304,7 +341,7 @@ import WebKit
          "native": info.native, "resetId": resetId, "lang": lang,
          "console": info.console, "accountStage": accountStage?.rawValue ?? "", "showingCode": panel?.showingCode == true,
          "syncingCode": screenshots.syncingCode,
-         "armed": confirmation.armed, "capturing": screenshots.count, "captureLimit": CaptureCoordinator.capacity, "notice": notice]
+         "armed": confirmation.armed, "capturing": pendingShots, "captureLimit": CaptureCoordinator.capacity, "notice": notice]
     }
 
     private func updatePages() {
@@ -392,6 +429,7 @@ import WebKit
             if type == "capture" { panel.clearCode(); capture(link); return }
             stopAccount()
             if confirmation.click(id, at: now) {
+                cancelOwnerShot()
                 clearNotice()
                 releaseAll()
                 link.disconnectAndQuit()
@@ -550,42 +588,70 @@ import WebKit
         }
     }
 
-    private func capture(_ active: StreamLink) {
-        guard screenshots.count < CaptureCoordinator.capacity else { return }
+    private func capture(_ active: StreamLink, caller: FloorpLink? = nil) {
+        guard pendingShots < CaptureCoordinator.capacity else {
+            if let caller, ownerShot === caller { ownerShot = nil; caller.fail(.busy) }
+            return
+        }
         let generation = active.sessionGeneration
         let epoch = captureEpoch
+        var verified: Data?
         let available = { [weak self, weak active] in
-            guard let self, let active else { return false }
-            return !self.ending && self.link === active && active.sessionGeneration == generation &&
-                self.captureEpoch == epoch && active.foreground && self.info.toolsAvailable && self.panel.isVisible
+            guard let self, let active, !self.ending, self.link === active,
+                  active.sessionGeneration == generation else { return false }
+            if let caller {
+                return self.ownerShot === caller && caller.alive && active.info.ownerCanCapture
+            }
+            return verified != nil || (self.captureEpoch == epoch && active.foreground &&
+                                      self.info.toolsAvailable && self.panel.isVisible)
         }
         let accepted = screenshots.submit(available: available, frame: { [weak active] in
-            await active?.copyFrame(generation: generation, available: available)
+            await active?.copyFrame(generation: generation, fromOwner: caller != nil, available: available)
+        }, verifiedImage: { png in
+            verified = png
         }, completion: { [weak self] result in
-            self?.captureFinished(result)
+            guard let self, !self.ending else { return }
+            if let caller {
+                guard self.ownerShot === caller else { self.captureFinished(CaptureResult(.interrupted)); return }
+                self.ownerShot = nil
+            }
+            guard let png = verified, result.outcome != .interrupted else {
+                caller?.fail(result.outcome == .interrupted ? .canceled : .video)
+                self.captureFinished(result)
+                return
+            }
+            // Transfer independently from the clipboard queue. Subsequent
+            // mouse-downs can freeze new frames during an upload.
+            Task { @MainActor [weak self] in
+                let delivery = await FloorpLink.shareScreenshot(png, result:result, caller:caller)
+                self?.captureFinished(CaptureResult(result.outcome, restored:result.restored, telegram:delivery))
+            }
         })
-        guard accepted else { return }
+        guard accepted else {
+            if let caller, ownerShot === caller { ownerShot = nil; caller.fail(.busy) }
+            return
+        }
         confirmation.cancel()
         clearNotice()
         batchCount += 1
+        pendingShots += 1
         updatePages()
     }
 
     private func captureFinished(_ result: CaptureResult) {
         guard !ending else { return }
+        pendingShots -= 1
         recordCapture(result)
-        if result.outcome != .copied || !result.restored {
+        if result.outcome != .copied || !result.restored || ![.localOnly, .sent].contains(result.telegram) {
             if batchFailure == nil || !result.restored { batchFailure = result }
         }
-        guard screenshots.count == 0 else { updatePages(); return }
+        guard pendingShots == 0 else { updatePages(); return }
         defer { batchCount = 0; batchFailure = nil }
         if let failure = batchFailure {
             let prefix = batchCount > 1 ? local("部分截屏未完成。", "Some captures did not complete. ") : ""
             notify(prefix + message(for: failure))
         } else {
-            let text = batchCount > 1
-                ? local("\(batchCount) 张截屏完成，请在手机端查看。", "\(batchCount) captures finished. Check your phone.")
-                : message(for: result)
+            let text = (batchCount > 1 ? local("共 \(batchCount) 张。", "\(batchCount) captures. ") : "") + message(for: result)
             notify(text, duration: 2.4)
         }
     }
@@ -598,23 +664,31 @@ import WebKit
     private func message(for result: CaptureResult) -> String {
         let text: String
         switch result.outcome {
-        case .copied: text = result.restored
+        case .copied: text = result.telegram == .localOnly
             ? local("截屏完成，请在手机端查看。", "Capture complete. Check your phone.")
-            : local("截屏处理结束。", "Capture processing ended.")
-        case .missing: text = local("请安装并启用微信输入法，已取消截屏。", "Install and enable WeType. Capture cancelled.")
-        case .unknown: text = local("无法确认原输入法，已取消截屏。", "Original input source unavailable. Capture cancelled.")
-        case .recovery: text = local("输入法恢复保护未就绪，已取消截屏。", "Input source recovery unavailable. Capture cancelled.")
+            : local("微信输入法已复制，请在手机端核对。", "Copied via WeType. Check your phone.")
+        case .missing: text = local("未复制，请安装并启用微信输入法。", "Not copied. Enable WeType.")
+        case .unknown: text = local("无法确认原输入法，未复制图片。", "Unknown input source. Image not copied.")
+        case .recovery: text = local("输入法恢复保护未就绪，未复制图片。", "Input recovery unavailable. Image not copied.")
         case .switching: text = local("未能确认微信输入法已激活，未复制图片。", "WeType activation could not be verified. No image was copied.")
         case .unavailable: text = local("暂时无法读取游戏画面，请在视频播放时重试。", "No game frame available. Retry while video is playing.")
         case .invalidImage: text = local("游戏画面数据不完整，未复制图片。", "Incomplete game frame. No image was copied.")
         case .newerCopy: text = local("截屏期间剪贴板已变化，已保留新内容。", "The clipboard changed. Your newer copy was kept.")
-        case .write: text = local("截屏失败，未能将图片写入剪贴板。", "Could not write the image to the clipboard.")
+        case .write: text = local("未能将图片写入剪贴板。", "Could not write the image to the clipboard.")
         case .interrupted: text = local("串流状态已变化，截屏已取消。", "The stream changed. Capture cancelled.")
         case .clipboardChanged: text = local("等待期间剪贴板已变化，无法确认同步。", "Clipboard changed during transfer. Sync is unconfirmed.")
         case .unconfirmed: text = local("无法确认微信输入法同步状态，请在手机端查看。", "WeType sync is unconfirmed. Check your phone.")
         case .busy: text = local("上一张截屏仍在处理中。", "Another capture is still in progress.")
         }
-        return result.restored ? text : text + local(" 未能确认原输入法已恢复，请检查输入源。", " Check your input source. Restoration could not be verified.")
+        let bot: String
+        switch result.telegram {
+        case .localOnly: bot = ""
+        case .sent: bot = local("Telegram 原图已发送。", "Original sent to Telegram. ")
+        case .offline: bot = local("未连接配对的 Bot，原图未发送。", "Paired bot unavailable. Image not sent. ")
+        case .rejected: bot = local("Telegram 原图未发送。", "Telegram image not sent. ")
+        case .unconfirmed: bot = local("未收到 Telegram 发送回执，请查看私聊。", "Telegram receipt unconfirmed. Check your chat. ")
+        }
+        return bot + text + (result.restored ? "" : local(" 请检查原输入法是否已恢复。", " Check your input source."))
     }
 
     private func settingMessage(_ type: String, _ data: Any?) {
@@ -651,6 +725,7 @@ import WebKit
     }
 
     @objc func sleeping() {
+        cancelOwnerShot()
         endFloorp(.interrupted)
         stopAccount()
         screenshots.shutdown()
@@ -686,6 +761,7 @@ import WebKit
             }
             controller.onExit = { [weak self, weak controller] in
                 guard let self, self.link === controller, !self.ending else { return }
+                self.cancelOwnerShot()
                 self.endFloorp(.connection)
                 self.stopAccount()
                 self.suspendPad()
@@ -789,6 +865,7 @@ import WebKit
 
     func applicationWillTerminate(_ notification: Notification) {
         ending = true
+        cancelOwnerShot()
         stopCaller?.fail(.disconnect)
         stopCaller = nil
         endFloorp(.interrupted)

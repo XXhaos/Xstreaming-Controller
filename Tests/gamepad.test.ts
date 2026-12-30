@@ -678,6 +678,63 @@ function withAccount(kernel="Web", query="?serverid=AAAABBBBCCCCDD") {
     bridge.dispose();globalThis.MediaStream=priorStream;
   }};
 }
+function withShot(query="?serverid=AAAABBBBCCCCDD") {
+  const s=withAccount("Web",query);
+  const oldReader=globalThis.FileReader;
+  const track={readyState:"live",muted:false};
+  s.video.srcObject.getVideoTracks=()=>[track];
+  s.holder.querySelector=key=>key==="video"?s.video:null;
+  globalThis.FileReader=class {readAsDataURL(){this.result="data:image/png;base64,UE5H";this.onloadend();}};
+  let draws=0;
+  s.doc.createElement=()=>({getContext:()=>({drawImage(value){assert.equal(value,s.video);draws++}}),
+    toBlob:cb=>cb({size:3,type:"image/png"})});
+  s.focus(false);s.doc.hidden=true;
+  return {...s,track,draws:()=>draws,stop(){globalThis.FileReader=oldReader;s.stop()}};
+}
+test("Authenticated screenshot reads only the existing hidden player, with no mapping or input",async()=>{
+  for (const cloud of [false,true]) {
+    const s=withShot(cloud?"?serverid=xcloud_GAME123":undefined),b=s.bridge;
+    try {
+      if (cloud) Object.assign(s.state,{target:"GAME123",type:"cloud"});
+      s.f.player._config.input_legacykeyboard=false;
+      assert.equal(b.status(false).ready,false);
+      assert.equal(await b.capture(1),0);
+      assert.equal(await b.capture(2,"true" as any),0);
+      assert.equal(s.calls.length,0);
+      assert.equal(await b.capture(3,true),4);
+      s.emit("blur");s.emit("visibilitychange");
+      assert.equal(b.nextFramePart(3),"UE5H");assert.equal(b.nextFramePart(3),"");
+      assert.equal(s.draws(),1);assert.equal(b.apply({X:1}),false);
+      assert.deepEqual(s.calls,[["streaming","getPlayerState",{sessionId:s.state.id}]]);
+      assert.equal(s.f.drain().length,0);
+    } finally {s.stop()}
+  }
+});
+test("Background screenshots fail closed on paused or absent video, ambiguous source and mismatched session",async()=>{
+  for (const mutate of [s=>s.state.target="BBBBDDDDCCCC",s=>s.state.id="other-session",s=>s.state.type="cloud",
+      s=>s.state.playerState="failed",s=>s.modal(true),s=>s.editing(true),s=>s.video.paused=true,
+      s=>s.video.error={},s=>s.video.ended=true,s=>s.video.readyState=1,s=>s.track.muted=true,
+      s=>s.win.XStreaming=undefined,s=>s.holder.querySelectorAll=()=>[],s=>s.video.srcObject=null,
+      s=>s.holder.querySelectorAll=()=>[s.video,s.video],s=>s.doc.pointerLockElement={},
+      s=>s.video.srcObject.getVideoTracks=()=>[s.track,s.track],s=>s.holder.isConnected=false]) {
+    const s=withShot();
+    try {
+      mutate(s);assert.ok((await s.bridge.capture(1,true))<=0);assert.equal(s.bridge.nextFramePart(1),"");
+      assert.equal(s.draws(),0);assert.equal(s.f.drain().length,0);
+    } finally {s.stop()}
+  }
+});
+test("Switching player, session or media invalidates pending screenshot bytes",async()=>{
+  for(const change of [s=>s.hook.memoizedState="replaced-session",s=>s.video.srcObject=null,
+      s=>globalThis.location=new URL("app://./zh/stream/?serverid=111122223333"),
+      s=>s.holder.isConnected=false,s=>s.modal(true)]) {
+    const s=withShot();
+    try {
+      assert.equal(await s.bridge.capture(17,true),4);change(s);
+      assert.equal(s.bridge.nextFramePart(17),"");assert.equal(s.draws(),1);assert.equal(s.f.drain().length,0);
+    } finally {s.stop()}
+  }
+});
 test("Account navigation requires an attached Remote Play session, a unique target and live video",async()=>{
   for (const query of ["", "?serverid=xcloud_test","?serverid=111111111111&serverid=222222222222","?serverid=none","?serverid=00112233445566%20"]) {
     const s=withAccount("Web",query);

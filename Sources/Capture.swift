@@ -71,12 +71,18 @@ enum CaptureOutcome: Equatable {
     case newerCopy, clipboardChanged, unconfirmed, busy
 }
 
+enum ScreenshotDelivery: Equatable {
+    case localOnly, sent, offline, rejected, unconfirmed
+}
+
 struct CaptureResult: Equatable {
     let outcome: CaptureOutcome
     let restored: Bool
-    init(_ outcome: CaptureOutcome, restored: Bool = true) {
+    let telegram: ScreenshotDelivery
+    init(_ outcome: CaptureOutcome, restored: Bool = true, telegram: ScreenshotDelivery = .localOnly) {
         self.outcome = outcome
         self.restored = restored
+        self.telegram = telegram
     }
 }
 
@@ -96,7 +102,7 @@ struct CaptureResult: Equatable {
     private var cancelled = false
     static let capacity = 3
     private enum Payload {
-        case image(Task<Data?, Never>)
+        case image(Task<Data?, Never>, (Data) -> Void)
         case code(DeviceCode)
         var isCode: Bool { if case .code = self { return true }; return false }
     }
@@ -136,6 +142,7 @@ struct CaptureResult: Equatable {
 
     @discardableResult
     func submit(available: @escaping () -> Bool, frame: @escaping () async -> Data?,
+                verifiedImage: @escaping (Data) -> Void = { _ in },
                 completion: @escaping (CaptureResult) -> Void) -> Bool {
         guard count < Self.capacity, !cancelled || !busy else { return false }
         if !busy { cancelled = false }
@@ -145,7 +152,7 @@ struct CaptureResult: Equatable {
             guard !Task.isCancelled && available() else { return nil }
             return await frame()
         }
-        enqueue(Transfer(payload: .image(task), available: available, completion: completion,
+        enqueue(Transfer(payload: .image(task, verifiedImage), available: available, completion: completion,
                          expectedClipboard: clipboard.changeCount))
         return true
     }
@@ -182,11 +189,15 @@ struct CaptureResult: Equatable {
         defer { attemptedChange = false; original = nil }
         let item: NSPasteboardItem
         switch shot.payload {
-        case .image(let image):
+        case .image(let image, let verifiedImage):
             let data = await image.value
             guard valid && shot.available() else { return CaptureResult(.interrupted) }
             guard let data else { return CaptureResult(.unavailable) }
             guard let prepared = await clipboard.prepare(data) else { return CaptureResult(.invalidImage) }
+            guard valid && shot.available() else { return CaptureResult(.interrupted) }
+            // Give the paired receiver the exact, validated video PNG. Never
+            // re-read a clipboard that could now belong to another app.
+            verifiedImage(data)
             item = prepared
         case .code(let code):
             item = NSPasteboardItem()
@@ -316,7 +327,7 @@ struct CaptureResult: Equatable {
     func cancel() {
         cancelled = true
         for job in pending {
-            if case .image(let image) = job.payload { image.cancel() }
+            if case .image(let image, _) = job.payload { image.cancel() }
         }
     }
 

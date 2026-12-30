@@ -7,14 +7,28 @@ import Darwin
 /// No code, token, address or game information is put in a file or argv.
 final class FloorpLink: @unchecked Sendable {
     enum Operation {
-        case signIn, stop
-        var filename: String { self == .signIn ? "request.sock" : "stop.sock" }
-        var frame: String { self == .signIn ? "XSC1 SIGNIN\n" : "XSC1 STOP\n" }
+        case signIn, stop, screenshot, upload
+        var filename: String {
+            switch self {
+            case .signIn: return "request.sock"
+            case .stop: return "stop.sock"
+            case .screenshot: return "screenshot.sock"
+            case .upload: return "upload.sock"
+            }
+        }
+        var frame: String {
+            switch self {
+            case .signIn: return "XSC1 SIGNIN\n"
+            case .stop: return "XSC1 STOP\n"
+            case .screenshot: return "XSC1 SCREENSHOT\n"
+            case .upload: return "XSC1 UPLOAD\n"
+            }
+        }
     }
     enum StopReply: String { case stopped = "STOPPED", quit = "QUIT", idle = "IDLE" }
     enum Failure: String {
         case busy, missing, external, launch, selectConsole, cloud, timeout, mapping, connection
-        case interrupted, menu, login, restriction, vision, transfer, restore, video, canceled, disconnect
+        case interrupted, menu, login, restriction, vision, transfer, restore, video, canceled, disconnect, noStream
     }
     let operation: Operation
     private var fd: Int32
@@ -22,7 +36,7 @@ final class FloorpLink: @unchecked Sendable {
     private init(_ fd: Int32, operation: Operation) {
         self.fd = fd
         self.operation = operation
-        deadline = ProcessInfo.processInfo.systemUptime + (operation == .stop ? 43 : 192)
+        deadline = ProcessInfo.processInfo.systemUptime + (operation == .stop ? 43 : operation == .signIn ? 192 : 80)
     }
     deinit { if fd >= 0 { Darwin.close(fd) } }
 
@@ -39,6 +53,8 @@ final class FloorpLink: @unchecked Sendable {
     static func ticketPending(in directory: URL = folder, operation: Operation = .signIn) -> Bool {
         owned(directory,S_IFDIR) && owned(directory.appendingPathComponent(operation.filename),S_IFSOCK)
     }
+
+    static var paired: Bool { owned(folder, S_IFDIR) && owned(folder.appendingPathComponent("agent"), S_IFREG) }
 
     private static func jobPID(_ label: String) -> pid_t? {
         guard label.range(of:#"^[a-zA-Z0-9][a-zA-Z0-9_.-]{2,100}$"#, options:.regularExpression) != nil else { return nil }
@@ -136,6 +152,78 @@ final class FloorpLink: @unchecked Sendable {
         case .unconfirmed: finish("OK " + code.value + " unconfirmed\n")
         case .interrupted: fail(.interrupted)
         default: fail(.transfer)
+        }
+    }
+
+    // The caller hands off exclusive ownership of its socket before the
+    // blocking work starts. No image is ever returned on a sign-in/stop link.
+    static func shareScreenshot(_ png: Data, result: CaptureResult, caller: FloorpLink?) async -> ScreenshotDelivery {
+        await Task.detached(priority: .userInitiated) {
+            guard let channel = caller ?? take(.upload) else { return paired ? .offline : .localOnly }
+            return channel.sendImage(png, result: result)
+        }.value
+    }
+
+    func sendImage(_ png: Data, result: CaptureResult) -> ScreenshotDelivery {
+        guard operation == .screenshot || operation == .upload, alive,
+              png.count <= 39 * 1024 * 1024, png.starts(with:[137,80,78,71,13,10,26,10]) else {
+            fail(.canceled)
+            return .rejected
+        }
+        let status: String
+        switch result.outcome {
+        case .copied: status = "copied"
+        case .newerCopy: status = "kept"
+        case .clipboardChanged: status = "changed"
+        case .unconfirmed: status = "unconfirmed"
+        case .write, .missing, .unknown, .recovery, .switching: status = "failed"
+        default: fail(.video); return .rejected
+        }
+        let socket = fd
+        fd = -1
+        defer { Darwin.close(socket) }
+        let header = "PNG \(png.count) \(status) \(result.restored ? 1 : 0)\n"
+        let sendUntil = min(deadline, ProcessInfo.processInfo.systemUptime + 10)
+        func wait(_ events: Int32, until: TimeInterval) -> Bool {
+            var entry = pollfd(fd:socket,events:Int16(events),revents:0)
+            while true {
+                let ms = Int32(max(0, (until - ProcessInfo.processInfo.systemUptime) * 1000))
+                guard ms > 0 else { return false }
+                let n = Darwin.poll(&entry, 1, ms)
+                if n < 0 && errno == EINTR { continue }
+                return n > 0 && (entry.revents & Int16(events)) != 0
+            }
+        }
+        func sendAll(_ bytes: Data) -> Bool {
+            bytes.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return false }
+                var total = 0
+                while total < raw.count {
+                    guard wait(POLLOUT, until:sendUntil) else { return false }
+                    let n = Darwin.send(socket, base.advanced(by:total), raw.count-total, MSG_DONTWAIT)
+                    if n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) { continue }
+                    guard n > 0 else { return false }
+                    total += n
+                }
+                return true
+            }
+        }
+        guard sendAll(Data(header.utf8)), sendAll(png), Darwin.shutdown(socket, SHUT_WR) == 0 else { return .unconfirmed }
+        // Await a Telegram API receipt, not merely local socket acceptance.
+        let ackUntil = min(deadline, ProcessInfo.processInfo.systemUptime + 43)
+        var reply = [UInt8]()
+        while reply.count < 16 && wait(POLLIN, until:ackUntil) {
+            var byte: UInt8 = 0
+            let n = Darwin.recv(socket,&byte,1,MSG_DONTWAIT)
+            if n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) { continue }
+            guard n == 1 else { break }
+            reply.append(byte)
+            if byte == 10 { break }
+        }
+        switch String(decoding:reply,as:UTF8.self) {
+        case "SENT\n": return .sent
+        case "REJECTED\n": return .rejected
+        default: return .unconfirmed
         }
     }
     private func finish(_ message: String) {

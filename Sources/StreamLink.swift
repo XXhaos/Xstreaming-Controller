@@ -13,6 +13,9 @@ struct StreamInfo: Equatable {
     var accountReady = false
     var ready: Bool { phase == "ready" }
     var toolsAvailable: Bool { ready || phase == "unmapped" }
+    var ownerCanCapture: Bool {
+        ownerStop == .ready && (toolsAvailable || phase == "paused")
+    }
     var canNavigate: Bool {
         console && accountReady && !keys.isEmpty && (ready || phase == "paused")
     }
@@ -306,6 +309,7 @@ final class StreamLink {
         case "apply": handler = "function(data){return this.apply(data)}"
         case "release": handler = "function(){this.release()}"
         case "capture": handler = "function(id){return this.capture(id)}"
+        case "ownerCapture": handler = "function(id){return this.capture(id,true)}"
         case "nextFramePart": handler = "function(id){return this.nextFramePart(id)}"
         case "forgetFrame": handler = "function(id){this.forgetFrame(id)}"
         case "beginAccount": handler = "function(id){return this.beginAccount(id)}"
@@ -320,7 +324,7 @@ final class StreamLink {
         }
         var params: JSONObject = ["objectId": object, "functionDeclaration": handler,
                                   "returnByValue": true, "silent": true]
-        if ["capture", "beginAccount", "accountStep", "accountValid"].contains(name) { params["awaitPromise"] = true }
+        if ["capture", "ownerCapture", "beginAccount", "accountStep", "accountValid"].contains(name) { params["awaitPromise"] = true }
         if let frameID { params["arguments"] = [["value": frameID]] }
         if let frameID, let step { params["arguments"] = [["value": frameID], ["value": step.rawValue], ["value": row]] }
         if let data { params["arguments"] = [["value": data]] }
@@ -339,9 +343,11 @@ final class StreamLink {
         }
     }
 
-    @MainActor func copyFrame(generation: Int, available: () -> Bool) async -> Data? {
+    @MainActor func copyFrame(generation: Int, fromOwner: Bool = false, available: () -> Bool) async -> Data? {
         func current() -> Bool {
-            !closed && epoch == generation && info.toolsAvailable && foreground && !Task.isCancelled && available()
+            guard !closed, epoch == generation, !Task.isCancelled, available() else { return false }
+            if fromOwner { return info.ownerCanCapture && now - lastActivity < 0.75 && quitIntent == nil }
+            return info.toolsAvailable && foreground
         }
         guard let session, let object, current() else { return nil }
         frameSerial += 1
@@ -352,7 +358,7 @@ final class StreamLink {
         // The page draws the clicked frame synchronously, before encoding
         // or any input-source work. Independent IDs isolate overlapping shots.
         let until = now + 7.5
-        guard let length = await value("capture", session, object, id) as? Int,
+        guard let length = await value(fromOwner ? "ownerCapture" : "capture", session, object, id) as? Int,
               var frame = FrameBuffer(length: length) else { return nil }
         while !frame.complete {
             guard current(), now < until,
@@ -550,7 +556,7 @@ final class StreamLink {
         release()
         var next = info
         if next.toolsAvailable { next.phase = "paused" }
-        if stale { next.accountReady = false }
+        if stale { next.accountReady = false; next.ownerStop = .blocked }
         publish(next)
     }
 
