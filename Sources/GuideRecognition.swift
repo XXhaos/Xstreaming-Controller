@@ -82,6 +82,8 @@ extension GuideImage {
     private static let guest = Set(["添加访客", "添加来宾", "新增來賓", "新增訪客", "addguest", "addaguest"])
     private static let heading = Set(["您是谁", "你是谁", "您是誰", "你是誰", "whoareyou", "who'splaying", "誰在玩", "谁在玩"])
     private static let profile = Set(["档案和系统", "个人资料和系统", "設定檔與系統", "設定檔和系統", "profile&system", "profileandsystem"])
+    private static let homeTitles = Set(["主页","主頁","首頁","首页","主畫面","home"])
+    private static let libraryTitles = Set(["我的游戏和应用","我的遊戲和應用程式","我的遊戲和應用","我的游戏和应用程序","mygames&apps","mygamesandapps"])
 
     private func lines(_ image: CGImage, language: [String]) throws -> [Line] {
         let request = localTextRequest(languages: language)
@@ -93,6 +95,23 @@ extension GuideImage {
             return Line(text: Self.normalized(best.string), possibleCode: DeviceCode(best.string), x: Int(r.minX * CGFloat(image.width)),
                 y: Int((1 - r.midY) * CGFloat(image.height)), width: Int(r.width * CGFloat(image.width)), accuracy: best.confidence)
         }
+    }
+
+    // Vision sometimes drops the last character of the highlighted Home
+    // label on a full Guide image. Read both rows together without the icons.
+    // A partial word or focus rectangle alone never authorizes a tab change.
+    func verifiedHomeRows(_ focus: GuideFocus) throws -> Bool {
+        guard !focus.picker, (143...172).contains(focus.middle),
+              (62...82).contains(focus.bottom-focus.top) else { return false }
+        let box = CGRect(x:105, y:120, width:280, height:150)
+        guard let tile = image.cropping(to: box) else { return false }
+        let rows = try lines(tile, language:menuLanguages).filter { $0.x <= 52 && $0.accuracy >= 0.29 }
+        let first = rows.filter { abs($0.y + 120 - focus.middle) <= 10 }
+        let second = rows.filter { (55...90).contains($0.y + 120 - focus.middle) }
+        guard first.count == 1, second.count == 1,
+              let home = first.first, let library = second.first else { return false }
+        return abs(home.x - library.x) <= 12 && Self.homeTitles.contains(home.text) &&
+            Self.libraryTitles.contains(library.text)
     }
 
     private func rowPrint(_ focus: GuideFocus) -> [UInt8] {
@@ -210,8 +229,8 @@ extension GuideImage {
             if rows.count == 1 { return GuideReading(page:.profile,focus:focus,target:rows[0].y) }
             return GuideReading(focus:focus)
         }
-        if has(["主页","主頁","首頁","首页","主畫面","home"]) &&
-            has(["我的游戏和应用","我的遊戲和應用程式","我的遊戲和應用","我的游戏和应用程序","mygames&apps","mygamesandapps"]) {
+        if main.contains(where: { Self.homeTitles.contains($0.text) }) &&
+            main.contains(where: { Self.libraryTitles.contains($0.text) }) {
             return GuideReading(page:.home,focus:focus)
         }
         if header(["用户","使用者","人員","人员","好友","people"]) && has(["好友","朋友","查找组","寻找群组","friends","findsomeone"]) {
@@ -225,6 +244,7 @@ extension GuideImage {
         if header(["捕获和共享","捕获和分享","擷取與分享","擷取和分享","capture&share","captureandshare"]) {
             return GuideReading(page:.capture,focus:focus)
         }
+        if try verifiedHomeRows(focus) { return GuideReading(page:.home,focus:focus) }
         return GuideReading(focus:focus)
     }
 }

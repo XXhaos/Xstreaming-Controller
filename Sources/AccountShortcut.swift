@@ -171,6 +171,9 @@ extension StreamLink: AccountSession {}
         var sawLogin = false
         let end = clock() + 82
         var until = clock() + 12
+        // The Guide and account picker can arrive after several transitional
+        // frames. Recheck the full frame periodically without replaying input.
+        var fullCheckAt = clock() + 1.2
         while clock() < end && clock() < until {
             guard !Task.isCancelled, link.info.canNavigate,
                   link.sessionGeneration == generation else { return .interrupted }
@@ -179,7 +182,9 @@ extension StreamLink: AccountSession {}
                 await pause(85)
                 continue
             }
-            guard let reading = await recognize(bytes, route.openedNew || route.last == nil) else { return .vision }
+            let checkFull = route.openedNew || sawLogin || route.last == nil || clock() >= fullCheckAt
+            if checkFull { fullCheckAt = clock() + 1.2 }
+            guard let reading = await recognize(bytes, checkFull) else { return .vision }
             guard !Task.isCancelled, generation == link.sessionGeneration, link.info.canNavigate,
                   await link.accountValid(id,generation), !Task.isCancelled,
                   generation == link.sessionGeneration, clock() < end else { return .interrupted }
@@ -226,7 +231,9 @@ extension StreamLink: AccountSession {}
             }
             route.didSend(step,from:reading)
             progress(route.openedNew ? .login : route.enteredPicker ? .picker : reading.page == .profile ? .profile : .guide)
-            until = clock() + (route.openedNew ? 27 : 4.5)
+            let transition = step == .guide || step == .select
+            until = min(end, clock() + (route.openedNew ? 27 : transition ? 10 : 4.5))
+            fullCheckAt = clock() + 1.2
             // The decoded-frame gate, movement test and last-moment pixel
             // comparison are authoritative. This delay only limits polling.
             await pause(step == .select || step == .guide ? 335 : 135)

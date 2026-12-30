@@ -25,6 +25,7 @@ private let realPage = [GuideReading(), GuideReading(), menu(.home), menu(.peopl
     var warming = 0
     var duringWarmup: (() -> Void)?
     var unsettled = 0
+    var refreshAfterGuide = false
     var actions = [GuideStep]()
     var selections = [Int]()
     var progress = [AccountShortcut.Stage]()
@@ -32,6 +33,7 @@ private let realPage = [GuideReading(), GuideReading(), menu(.home), menu(.peopl
     var clock = 0.0
     var duringRead: (() -> Void)?
     var duringValidation: (() -> Void)?
+    var scans = [Bool]()
     var reader: GuideReading { frames[min(reads,frames.count-1)] }
     init(_ frames: [GuideReading]) { self.frames = frames }
     func beginAccount(_ id:Int, _ generation:Int) async -> AccountStart {
@@ -51,6 +53,10 @@ private let realPage = [GuideReading(), GuideReading(), menu(.home), menu(.peopl
     }
     func accountStep(_ step:GuideStep, _ id:Int, _ generation:Int, row:Int) async -> StepResult {
         if !allowStep { return .stopped }
+        if refreshAfterGuide && step == .next && actions == [.guide] {
+            refreshAfterGuide = false
+            return .refresh
+        }
         if unsettled > 0 { unsettled -= 1; return .refresh }
         if step == .select { selections.append(row) }
         actions.append(step)
@@ -60,6 +66,7 @@ private let realPage = [GuideReading(), GuideReading(), menu(.home), menu(.peopl
     func run() async -> AccountResult {
         await AccountShortcut.run(self,id:9,generation:7,progress:{ self.progress.append($0) },onCode:{ self.outputs.append($0) },
             prepareModels: { true }, recognize: { _, checkLogin in
+                self.scans.append(checkLogin)
                 let reading = self.reader
                 self.reads += 1
                 self.duringRead?()
@@ -194,8 +201,59 @@ private let realPage = [GuideReading(), GuideReading(), menu(.home), menu(.peopl
                    "focus-independent owner request completes once from stage " + String(switchAt))
             expect(s.selections == [262,334], "no extra selection when switching apps")
         }
+        await firstAttempt()
         try vision()
         print("PASS Xbox account navigation, local Vision and code assertions: \(count)")
+    }
+
+    private static func firstAttempt() async {
+        let settling = Array(repeating: GuideReading(), count: 43)
+        let fromHome = [GuideReading(), GuideReading()]
+        let throughProfile = [menu(.home), menu(.capture), switcher, switcher]
+        let finish = [addNew, addNew, login, login]
+        do {
+            let partial = GuideReading(focus: GuideFocus(picker:false,top:122,bottom:192))
+            let s = Session(fromHome + [menu(.home), partial, partial] + throughProfile + finish)
+            s.refreshAfterGuide = true
+            let outcome = await s.run()
+            expect(outcome == .signIn && s.outputs == [sample] && s.starts == 1,
+                   "opening animation and partial Home text recover on the same request")
+            expect(s.actions == [.guide,.next,.next,.select,.select] && s.selections == [262,334],
+                   "discarding an unstable frame does not replay an accepted action")
+        }
+        for delayAfterGuide in [true, false] {
+            let s = Session(fromHome + (delayAfterGuide ? settling : []) + throughProfile +
+                            (delayAfterGuide ? [] : settling) + finish)
+            let outcome = await s.run()
+            expect(outcome == .signIn && s.outputs == [sample] && s.starts == 1 && s.ends == 1,
+                   "slow initial Guide or picker completes within one request")
+            expect(s.actions == [.guide, .next, .next, .select, .select] && s.selections == [262,334],
+                   "read-only recovery never repeats Guide or confirmation")
+        }
+        do {
+            let s = Session(fromHome + [login,login])
+            let outcome = await s.run()
+            expect(outcome == .alreadyOpen && s.outputs == [sample] && s.actions == [.guide],
+                   "a form appearing during a menu transition becomes read-only")
+            expect(s.scans.contains(false) && s.scans.suffix(2).allSatisfy { $0 },
+                   "periodic whole-frame recovery switches to two fresh form reads")
+        }
+        do {
+            let s = Session(fromHome + settling + [GuideReading(page:.blocked)])
+            expect(await s.run() == .blocked && s.actions == [.guide] && s.outputs.isEmpty,
+                   "late restriction stops the original request without a second Guide")
+        }
+        do {
+            let s = Session(fromHome + settling + throughProfile + finish)
+            s.duringRead = { [unowned s] in if s.clock > 5 { s.sessionGeneration += 1 } }
+            expect(await s.run() == .interrupted && s.actions == [.guide] && s.outputs.isEmpty,
+                   "session changes during recovery cannot produce any further action")
+        }
+        do {
+            let s = Session(fromHome + [GuideReading()])
+            expect(await s.run() == .unclear && s.clock < 11 && s.actions == [.guide] && s.outputs.isEmpty,
+                   "a permanently missing Guide times out once without a blind toggle")
+        }
     }
 
     // All images are test drawings created in memory. No real console frames,
@@ -225,6 +283,23 @@ private let realPage = [GuideReading(), GuideReading(), menu(.home), menu(.peopl
         }
         let focus = draw { edge(108,312,350,46) }.focus()
         expect(focus?.picker == true && abs((focus?.middle ?? 0)-335)<3, "real selection outline detection")
+        func guideHome(_ title:String, _ library:String, offset:Int = 0) -> GuideImage {
+            draw {
+                edge(50,122,350,70)
+                text(title,131,158,20)
+                text(library,131 + offset,230,18)
+            }
+        }
+        let firstRow = GuideFocus(picker:false,top:122,bottom:192)
+        let home = guideHome("主页", "我的游戏和应用")
+        expect(try home.verifiedHomeRows(firstRow), "the isolated first two Guide rows recover Home")
+        expect(try home.read(checkLogin:false).page == .home, "Home can be identified after Guide")
+        expect(try home.read(checkLogin:true).page == .home, "an already open Guide can be identified on the first frame")
+        expect(try !guideHome("主", "我的游戏和应用").verifiedHomeRows(firstRow), "partial Home never authorizes RB")
+        expect(try !guideHome("主页", "我的游戏").verifiedHomeRows(firstRow), "a second complete label is required")
+        expect(try !guideHome("主页", "我的游戏和应用", offset:55).verifiedHomeRows(firstRow), "unrelated text in another column is ignored")
+        expect(try !home.verifiedHomeRows(GuideFocus(picker:true,top:122,bottom:192)), "a profile is never a Guide tab")
+        expect(try !home.verifiedHomeRows(GuideFocus(picker:false,top:134,bottom:180)), "a short action row cannot be Home")
         expect(draw { edge(108,312,350,46);edge(50,155,350,60) }.focus() == nil, "refuse two outlines")
         let picker = draw {
             edge(108,312,350,46)

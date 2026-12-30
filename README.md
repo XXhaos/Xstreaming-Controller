@@ -2,13 +2,13 @@
 
 用 Mac 的鼠标或触控板操作 Xbox。控制器以半透明手柄覆盖在原版 XStreaming 的串流画面上，支持拖动摇杆、截取纯游戏画面和获取主机登录码。
 
-**v1.2.5** · macOS 13 及以上 · Apple 芯片与 Intel 通用版 · 兼容目标为 XStreaming Desktop 1.13.0
+**v1.2.6** · macOS 13 及以上 · Apple 芯片与 Intel 通用版 · 兼容目标为 XStreaming Desktop 1.13.0
 
-**下载**　在本仓库的 **Releases / 版本发布 → v1.2.5** 中选择 `XStreaming-Controller-1.2.5-universal.dmg`。正常安装只需要这个文件。
+**下载**　在本仓库的 **Releases / 版本发布 → v1.2.6** 中选择 `XStreaming-Controller-1.2.6-universal.dmg`。正常安装只需要这个文件。
 
-**本版更新**　点击「获取登录码」或通过已配对的 `/signin` 发起请求后，可以切换到其他应用。菜单栏会显示任务状态，随时可以停止。
+**本版修复**　解决首次点击「获取登录码」或发送 `/signin` 时可能停在 Xbox 侧栏的问题。侧栏刚打开、文字不完整时，控制器会在同一次请求内重新核对。可切换到其他应用，或从菜单栏停止任务。
 
-[版本说明与校验](docs/releases/v1.2.5.md) · [使用指南](docs/USAGE.md) · [输入与隐私](ARCHITECTURE.md) · [测试报告](TEST-REPORT.md) · [修改记录](CHANGELOG.md)
+[版本说明与校验](docs/releases/v1.2.6.md) · [使用指南](docs/USAGE.md) · [输入与隐私](ARCHITECTURE.md) · [测试报告](TEST-REPORT.md) · [修改记录](CHANGELOG.md)
 
 ![控制器预览，顶部依次为显示或隐藏、截屏、获取登录码和关闭，右上角为打开 XStreaming](docs/images/controller-preview.png)
 
@@ -21,7 +21,7 @@
 
 从 v1.1.0 升级可保留手柄布局、语言和原版键盘映射。手动打开仍由你选择串流目标，原版自动连接偏好保持不变。已经单独启动原版时，需确认重新打开才能建立专用管道。
 
-应用使用本地临时签名，未经 Apple 公证。请核对[文件摘要](docs/releases/v1.2.5.md#安装与完整性)。若系统拦截，可参阅 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)，也可[从源码构建](docs/BUILD.md)。无需关闭 Gatekeeper 或 SIP。
+应用使用本地临时签名，未经 Apple 公证。请核对[文件摘要](docs/releases/v1.2.6.md#安装与完整性)。若系统拦截，可参阅 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)，也可[从源码构建](docs/BUILD.md)。无需关闭 Gatekeeper 或 SIP。
 
 ## 顶部工具栏
 

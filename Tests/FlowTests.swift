@@ -43,6 +43,7 @@ final class PrivatePipe {
     var acceptsClose = true
     var controls = true
     var accountCalls = 0
+    var accountSteps = 0
     var manualPresses = 0
     var loginImage: Data?
     var images = 0
@@ -101,6 +102,7 @@ final class PrivatePipe {
             } else if command.contains("this.beginAccount") || command.contains("this.accountValid") ||
                          command.contains("this.accountStep") {
                 accountCalls += 1
+                if command.contains("this.accountStep") { accountSteps += 1 }
                 answer(true)
             } else if command.contains("this.apply") {
                 manualPresses += 1
@@ -331,6 +333,16 @@ final class PrivatePipe {
         require(await wait(2) { one.pipe.scans >= 3 } && one.pipe.starts == 1, "one command makes at most one accepted start attempt")
         one.pipe.route = "stream"
         require(await wait(2) { one.info.ready } && !one.startingConsole, "stream arrival consumes start intent")
+        let firstGeneration = one.sessionGeneration
+        require(await one.beginAccount(1, firstGeneration) == .ready, "new console can begin read-only checks")
+        require(await one.accountStep(.guide,1,firstGeneration) == .refresh && one.pipe.accountSteps == 0,
+                "do not send Guide during initial gamepad registration")
+        require(await one.accountStep(.guide,1,firstGeneration + 1) == .stopped && one.pipe.accountSteps == 0,
+                "startup refresh validates the current session before proceeding")
+        try? await Task.sleep(nanoseconds: 1_300_000_000)
+        require(await one.accountStep(.guide,1,firstGeneration) == .sent && one.pipe.accountSteps == 1,
+                "settled player receives exactly one requested Guide")
+        one.endAccount(1,firstGeneration)
         one.close()
         let background = try instance()
         background.pipe.installation.active = false

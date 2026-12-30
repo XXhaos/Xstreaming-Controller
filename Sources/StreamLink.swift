@@ -91,6 +91,7 @@ final class StreamLink {
     private var failures = 0
     private var misses = 0
     private var lastActivity = ProcessInfo.processInfo.systemUptime
+    private var attachedAt: TimeInterval = 0
     private var nextProbe: TimeInterval = 0
     private var pressure: [String: Double] = [:]
     private(set) var info = StreamInfo(phase: "starting")
@@ -282,7 +283,8 @@ final class StreamLink {
             }
             self.object = object
             self.misses = 0
-            self.lastActivity = ProcessInfo.processInfo.systemUptime
+            self.attachedAt = self.now
+            self.lastActivity = self.attachedAt
         }
     }
 
@@ -388,6 +390,13 @@ final class StreamLink {
 
     @MainActor func accountStep(_ step: GuideStep, _ id: Int, _ generation: Int, row: Int = 0) async -> StepResult {
         guard step == .select ? (85...680).contains(row) : row == 0 else { return .stopped }
+        // The upstream player removes and re-registers its pad on startup.
+        // Keep observing the same live session through this short window.
+        // Never repeat Guide once it has been submitted (it toggles closed).
+        if step == .guide && now - attachedAt < 1.25 {
+            guard await accountValid(id, generation) else { return .stopped }
+            return .refresh
+        }
         let reply = await accountCall("accountStep", id: id, generation: generation, step: step, row: row)
         if reply as? String == "refresh" { return .refresh }
         return reply as? Bool == true ? .sent : .stopped

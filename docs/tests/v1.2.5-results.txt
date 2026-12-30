@@ -1,0 +1,20 @@
+XStreaming Controller 1.2.5 (9) · 2026-12-28 · Local verification
+macOS 27.2.1 · Apple silicon · Node 22.24.0 · Electron 37.3.0
+
+PASS TypeScript type check, 48/48 JS tests
+PASS Swift core 171, transfer 308, companion 66, session flow 89, account and Vision 219
+PASS Anonymous pipe frames, timeouts, child exit and cleanup
+PASS 82/82 native panel and WebKit checks
+PASS 63 offline page checks with portable buttons, 63 with HeroUI and installed scripts
+PASS 4 gamepad replays, 65 packets per route, no keyboard, mouse or pointer packets
+PASS Owner fixture from startup through focus changes and one isolated reply
+PASS Toolbar request, immediate blur, two synthetic Vision frames, separate pasteboard only
+PASS Menu cancellation after blur, no subsequent read, transfer or reply
+PASS Background target selection in isolated Electron, unmodified connection preferences
+PASS Two fresh video frames without focus and two while hidden, manual input disabled
+PASS 27/27 private companion unit tests with local message mocks
+PASS Signed image verification, read-only mount, copy comparison, universal binary and bundle checks
+PASS Local installation, settings page, original application hashes and tracked source comparison
+
+No live Xbox, xCloud, Telegram delivery, phone receipt, hardware gamepad or Intel runtime test.
+Ad-hoc local signatures only. No Apple notarization.
