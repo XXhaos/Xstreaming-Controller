@@ -20,6 +20,7 @@ type Props = {
   showingCode?: boolean;
   syncingCode?: boolean;
   accountStage?: Model["accountStage"];
+  gameStage?: Model["gameStage"];
   onLayout?: (layout: Positions) => void;
 };
 
@@ -35,7 +36,7 @@ function coordinates(e: PointerEvent<HTMLElement>, isStick: boolean): Point {
   };
 }
 
-export default function VirtualGamepad({ preferences, keys, preview, editing = false, resetId, onLayout, armed, capturing = 0, captureLimit = 3, notice, consoleStream, accountStage, showingCode, syncingCode }: Props) {
+export default function VirtualGamepad({ preferences, keys, preview, editing = false, resetId, onLayout, armed, capturing = 0, captureLimit = 3, notice, consoleStream, gameStage, accountStage, showingCode, syncingCode }: Props) {
   const accountLabel = showingCode ? "dismiss_code" : syncingCode ? "code_progress" : accountStage ? "cancel" : "account";
   const root = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -294,7 +295,7 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
         </svg>}
         {capturing > 0 ? <span role="status">{t("copying")}{capturing > 1 ? " " + capturing : ""}</span> : t("capture")}
       </button>
-      <button type="button" tabIndex={-1} data-pad-tool="account" disabled={preview || !consoleStream || (syncingCode && !showingCode)}
+      <button type="button" tabIndex={-1} data-pad-tool="account" disabled={preview || !consoleStream || !!gameStage || (syncingCode && !showingCode)}
         aria-label={t(accountLabel)} aria-busy={!!accountStage || !!syncingCode}
         title={t(preview || !consoleStream ? "home_only" : showingCode ? "dismiss_code" : syncingCode ? "code_progress" : accountStage ? "cancel_hint" : "account_hint")}
         onMouseDown={e => e.preventDefault()} onClick={() => {
@@ -311,6 +312,21 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
           </svg>}
         <span>{t(accountLabel)}</span>
       </button>
+      <button type="button" tabIndex={-1} data-pad-tool="gameQuit"
+        disabled={preview || !consoleStream || !!accountStage || showingCode || syncingCode || capturing > 0}
+        aria-label={t(gameStage ? "cancel" : "game_quit")} aria-busy={!!gameStage}
+        title={t(preview || !consoleStream ? "home_only" : gameStage ? "cancel_hint" : "game_quit_hint")}
+        onMouseDown={e => e.preventDefault()} onClick={() => {
+          if (preview || !consoleStream) return;
+          reset();
+          post(gameStage ? "cancelGameQuit" : "gameQuit", generation.current);
+        }}>
+        {gameStage ? <span className="vg-sync" aria-hidden="true" /> :
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M9 12h12m-5-5 5 5-5 5"/>
+          </svg>}
+        <span>{t(gameStage ? "cancel" : "game_quit")}</span>
+      </button>
       <button type="button" tabIndex={-1} data-pad-tool="close" disabled={preview} data-armed={!!armed}
         title={t(preview ? "live_only" : "close_hint")} onMouseDown={e => e.preventDefault()}
         onClick={() => post("closeStream", generation.current)}>
@@ -320,7 +336,7 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
         {t(armed ? "confirm" : "close")}
       </button>
     </div>}
-    {!preview && !showingCode && (notice || armed || accountStage) && <output className="vg-toast" role="status">{armed ? t("confirm_hint") : accountStage ? t(accountStage) : notice}</output>}
+    {!preview && !showingCode && (notice || armed || accountStage || gameStage) && <output className="vg-toast" role="status">{armed ? t("confirm_hint") : gameStage ? t(gameStage) : accountStage ? t(accountStage) : notice}</output>}
     {preview && !editing && <output className="vg-readout" data-active={!!readout}>
       {visible ? readout || t("pad_ready") : t("show_hint")}
     </output>}

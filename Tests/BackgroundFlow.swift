@@ -3,18 +3,21 @@
 import AppKit
 
 final class FloorpLink: @unchecked Sendable {
-    enum Operation { case signIn, stop, screenshot, upload }
+    enum Operation { case signIn, stop, screenshot, upload, gameQuit }
     enum Failure { case busy, missing, external, launch, selectConsole, cloud, timeout, mapping, connection,
-                        interrupted, menu, login, restriction, vision, transfer, restore, video, canceled, disconnect, noStream }
+                        interrupted, menu, login, restriction, vision, transfer, restore, video, canceled, disconnect, noStream, gameUnconfirmed }
+    enum GameReply { case closed, noneRunning }
+    func gameFinished(_ status:GameReply) {fatalError("Unexpected game action")}
     enum StopReply { case stopped, quit, idle }
     static let request = FloorpLink()
+    static var game: FloorpLink?
     static var shot: FloorpLink?
     static var received: [(Data, Bool)] = []
     static func ticketPending(operation: Operation = .signIn) -> Bool {
-        operation == .screenshot ? shot?.alive == true : operation == .signIn && request.alive
+        operation == .gameQuit ? game?.alive == true : operation == .screenshot ? shot?.alive == true : operation == .signIn && request.alive
     }
     static func take(_ operation: Operation = .signIn) -> FloorpLink? {
-        operation == .screenshot ? shot : operation == .signIn ? request : nil
+        operation == .gameQuit ? game : operation == .screenshot ? shot : operation == .signIn ? request : nil
     }
     static func shareScreenshot(_ png: Data, result: CaptureResult, caller: FloorpLink?) async -> ScreenshotDelivery {
         precondition(result.outcome == .copied && result.restored)
@@ -30,7 +33,8 @@ final class FloorpLink: @unchecked Sendable {
     var outputs = 0
     var refusedIdle = false
     func fail(_ reason: Failure) {
-        if operation == .screenshot && reason == .noStream { refusedIdle = true; alive = false; return }
+        if operation == .gameQuit && reason == .interrupted { alive=false; return }
+        if (operation == .screenshot || operation == .gameQuit) && reason == .noStream { refusedIdle = true; alive = false; return }
         print("FAIL background request", reason); exit(1)
     }
     func stopped(_ reply: StopReply) { fatalError("Unexpected disconnect") }
@@ -197,13 +201,44 @@ private struct FixtureSources: SourceSwitching {
                      board.data(forType:.png) == png && pipe.captures == 2 && pipe.ownerCaptures == 1 &&
                      pipe.accountCalls == priorActions && pipe.manualPresses == 0 && pipe.starts == 1)
         print("PASS manual capture transfers the same PNG without an owner command or navigation")
+        func requestGameQuit() -> FloorpLink {
+            let caller = FloorpLink()
+            caller.operation = .gameQuit
+            FloorpLink.game = caller
+            controller.checkInstallation()
+            return caller
+        }
+        // A request with the original in the background must be cancelable
+        // without taking focus or falling through to the /stop command.
+        pipe.installation.active = false
+        controller.activeChanged()
+        await waitUntil { !link.foreground && !controller.panel.isVisible }
+        let game = requestGameQuit()
+        await waitUntil { pipe.gameStarts == 1 }
+        let gameMenu = NSMenu()
+        controller.menuNeedsUpdate(gameMenu)
+        guard let cancel = gameMenu.items.first, let cancelAction = cancel.action,
+              cancel.title == "停止退出游戏操作" || cancel.title == "Cancel game navigation" else {
+            fatalError("Missing game cancellation")
+        }
+        precondition(NSApp.sendAction(cancelAction, to:cancel.target, from:cancel))
+        await waitUntil { !game.alive }
+        precondition(!game.refusedIdle && pipe.exits == 0 && pipe.starts == 1 && pipe.gameSteps == 0)
+        print("PASS one background quit request cancels separately without launching or disconnecting")
         let before = board.changeCount
         pipe.route = "home"; pipe.playback = false
         await waitUntil { link.info.phase == "waiting" }
         let home = requestShot()
         await waitUntil { !home.alive }
         precondition(home.refusedIdle && pipe.starts == 1 && pipe.captures == 2 && board.changeCount == before)
+        let gameHome = requestGameQuit()
+        await waitUntil { !gameHome.alive }
+        precondition(gameHome.refusedIdle && pipe.gameStarts == 1 && pipe.exits == 0)
         pipe.onExit?()
+        let gameIdle = requestGameQuit()
+        await waitUntil { !gameIdle.alive }
+        precondition(gameIdle.refusedIdle && controller.link == nil && pipe.gameStarts == 1 && pipe.gameSteps == 0)
+        print("PASS quit on an idle or closed player never starts video or sends an input")
         let idle = requestShot()
         await waitUntil { !idle.alive }
         precondition(idle.refusedIdle && controller.link == nil && pipe.starts == 1 &&

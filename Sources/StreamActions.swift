@@ -72,6 +72,11 @@ struct QuitIntent {
 /// The only actions available to the private account navigation session.
 /// Selecting is distinct and requires a freshly verified focus row.
 enum GuideStep: Int { case guide, next, down, up, select }
+/// Distinct allowlist for a game menu. These indices are never accepted by
+/// an account operation. Only quit may press A, once per request.
+enum GameStep: Int {
+    case guide, menu, down, up, quit, back, optionDown, optionUp, dismiss
+}
 enum StepResult { case sent, refresh, stopped }
 enum AccountStart { case ready, waiting, rejected }
 

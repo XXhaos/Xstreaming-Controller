@@ -678,6 +678,63 @@ function withAccount(kernel="Web", query="?serverid=AAAABBBBCCCCDD") {
     bridge.dispose();globalThis.MediaStream=priorStream;
   }};
 }
+test("A game task never grants account actions, requires a current menu, and can confirm only once", async()=>{
+  for(const kernel of ["Web","Native"]){
+    const s=withAccount(kernel),b=s.bridge;
+    try {
+      s.focus(false);s.doc.hidden=true;
+      assert.equal(await b.beginGameQuit(4),true);
+      const act=async(i,y)=>{s.advance();b.status(false);assert.ok(b.accountFrame(4));return b.gameStep(4,i,y)};
+      assert.equal(await act(4,457),false,"no A outside an opened game menu");
+      assert.equal(await b.accountStep(4,4,457),false);
+      assert.equal(await act(0,0),true);
+      assert.equal(await act(0,0),false);
+      assert.equal(await act(2,157),true);
+      assert.equal(await act(1,398),true);
+      assert.equal(await act(2,265),false);
+      assert.equal(await act(4,0),false);
+      assert.equal(await act(6,265),true);
+      s.advance();assert.ok(b.accountFrame(4));
+      s.pixels.fill(255);
+      assert.equal(await b.gameStep(4,4,457),"refresh","changed central selection is rejected");
+      assert.equal(await b.gameStep(4,4,457),false,"fresh observations required after a change");
+      assert.equal(await act(4,457),true);
+      assert.equal(await act(1,398),true);
+      assert.equal(await act(4,457),false,"no second confirmation, even for a new menu");
+      assert.equal(await act(5,289),true);
+      assert.equal(await act(8,398),true);
+      b.endAccount(4);
+      assert.equal(await b.beginAccount(5),true);
+      s.advance();assert.ok(b.accountFrame(5));assert.equal(await b.gameStep(5,1,398),false);
+      b.endAccount(5);assert.equal(await b.beginGameQuit(5),false);
+    } finally {s.stop()}
+  }
+});
+
+test("A replacement stream, game switch, or manual input revokes game actions",async()=>{
+  for (const change of [s=>{s.state.target="CCCCDDDDEEEE"},s=>{s.video.srcObject=null},
+                 s=>{s.win._xboxTitleId=12},s=>{for(const fn of s.listeners.pointerdown)fn({isTrusted:true})}]) {
+    const s=withAccount(),b=s.bridge;
+    try {
+      s.win._xboxTitleId=9;
+      assert.equal(await b.beginGameQuit(1),true);s.advance();assert.ok(b.accountFrame(1));
+      assert.equal(await b.gameStep(1,1,398),true);
+      s.advance();assert.ok(b.accountFrame(1));change(s);
+      assert.equal(await b.gameStep(1,4,457),false);
+    } finally {s.stop()}
+  }
+  for(const observed of [undefined,0]){
+    const s=withAccount(),b=s.bridge;
+    try {
+      s.win._xboxTitleId=observed;assert.equal(await b.beginGameQuit(1),true);
+      s.advance();assert.ok(b.accountFrame(1));s.win._xboxTitleId=21;
+      assert.equal(await b.gameStep(1,1,398),false,"new game after request cannot inherit it");
+    } finally {s.stop()}
+  }
+  const s=withAccount("Web","?serverid=xcloud_GAME123");
+  try {assert.equal(await s.bridge.beginGameQuit(1),false)} finally {s.stop()}
+});
+
 function withShot(query="?serverid=AAAABBBBCCCCDD") {
   const s=withAccount("Web",query);
   const oldReader=globalThis.FileReader;

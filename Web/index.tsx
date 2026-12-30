@@ -60,7 +60,7 @@ function Controller() {
   }
 
   const pad = <VirtualGamepad preferences={p} keys={keys} preview={!overlay} editing={editing} resetId={model.resetId + clearCount}
-    consoleStream={model.console} accountStage={model.accountStage} showingCode={model.showingCode} syncingCode={model.syncingCode}
+    consoleStream={model.console} gameStage={model.gameStage} accountStage={model.accountStage} showingCode={model.showingCode} syncingCode={model.syncingCode}
     armed={model.armed} capturing={model.capturing} captureLimit={model.captureLimit} notice={model.notice}
     onLayout={layout => update({ virtual_gamepad_layout: layout })} />;
   if (overlay) return pad;
@@ -130,7 +130,7 @@ function Controller() {
       </div>
     </section>
     {unbound.length > 0 && <div className="notice">{choose("以下控件未在原版键盘映射中绑定", "Unbound in XStreaming’s keyboard mapping")} · {unbound.join(", ")}</div>}
-    <footer>{choose("“截屏”会通过微信输入法复制原图，并发到已配对的 Telegram 私聊。手动获取登录码只在本机处理。3 秒内点两次“关闭”可断开串流并退出原版。", "Capture copies the original via WeType and sends it to your paired Telegram chat. Manual sign-in codes stay local. Click Close twice within 3 seconds to disconnect and quit XStreaming.")}</footer>
+    <footer>{choose("“截屏”会通过微信输入法复制原图，并发到已配对的 Telegram 私聊。手动获取登录码只在本机处理。“退出游戏”会保留串流，请先存档。3 秒内点两次“关闭”可断开串流并退出原版。", "Capture copies the original via WeType and sends it to your paired Telegram chat. Manual sign-in codes stay local. Quit game keeps streaming. Save first. Click Close twice in 3 seconds to disconnect and quit XStreaming.")}</footer>
   </main>;
 }
 

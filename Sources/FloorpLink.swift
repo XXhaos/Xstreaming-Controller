@@ -7,13 +7,14 @@ import Darwin
 /// No code, token, address or game information is put in a file or argv.
 final class FloorpLink: @unchecked Sendable {
     enum Operation {
-        case signIn, stop, screenshot, upload
+        case signIn, stop, screenshot, upload, gameQuit
         var filename: String {
             switch self {
             case .signIn: return "request.sock"
             case .stop: return "stop.sock"
             case .screenshot: return "screenshot.sock"
             case .upload: return "upload.sock"
+            case .gameQuit: return "quit.sock"
             }
         }
         var frame: String {
@@ -22,13 +23,15 @@ final class FloorpLink: @unchecked Sendable {
             case .stop: return "XSC1 STOP\n"
             case .screenshot: return "XSC1 SCREENSHOT\n"
             case .upload: return "XSC1 UPLOAD\n"
+            case .gameQuit: return "XSC1 QUITGAME\n"
             }
         }
     }
+    enum GameReply: String { case closed = "GAME_CLOSED", noneRunning = "NO_RUNNING_GAME" }
     enum StopReply: String { case stopped = "STOPPED", quit = "QUIT", idle = "IDLE" }
     enum Failure: String {
         case busy, missing, external, launch, selectConsole, cloud, timeout, mapping, connection
-        case interrupted, menu, login, restriction, vision, transfer, restore, video, canceled, disconnect, noStream
+        case interrupted, menu, login, restriction, vision, transfer, restore, video, canceled, disconnect, noStream, gameUnconfirmed
     }
     let operation: Operation
     private var fd: Int32
@@ -135,6 +138,10 @@ final class FloorpLink: @unchecked Sendable {
         return recv(fd,&byte,1,MSG_PEEK | MSG_DONTWAIT) < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)
     }
     func fail(_ reason: Failure) { finish("ERR " + reason.rawValue + "\n") }
+    func gameFinished(_ status: GameReply) {
+        guard operation == .gameQuit else {fail(.canceled);return}
+        finish("OK " + status.rawValue + "\n")
+    }
     func stopped(_ status: StopReply) {
         guard operation == .stop else { fail(.canceled); return }
         finish("OK " + status.rawValue + "\n")

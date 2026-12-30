@@ -1,0 +1,10 @@
+XStreaming Controller 1.2.7 (11), macOS 27.2.1, Apple silicon, 2026-12-30
+PASS Installed toolbar screenshot and owner /xbox_screenshot on an active console
+PASS Two Telegram PNG documents confirmed received by owner
+PASS Two WeType-active pasteboard writes with PNG and TIFF, original source after both
+PASS Real idle app check with mock Telegram, no stream opened and no image requested
+PASS JS 51, Swift 171 / 310 / 151 / 99 / 238
+PASS Native WebKit 82, four replays of 65 gamepad packets, no keyboard/mouse/pointer packets
+PASS React routes 63 + 63, background 9
+PASS Companion Xbox 40, macOS background 8, browser screenshots 33
+NOT VERIFIED Phone WeType receipt, Intel hardware, live xCloud, physical controller

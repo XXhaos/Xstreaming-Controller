@@ -31,6 +31,10 @@ import WebKit
     private var accountStage: AccountShortcut.Stage?
     private var accountID = 0
     private var accountGeneration = 0
+    // Login and Quit share an exclusive navigation task and serial number.
+    private var gameStage: String?
+    private var checkingGame = false
+    private var gameCaller: FloorpLink?
     private var floorp: FloorpLink? { didSet { updateAccountIndicator() } }
     private var floorpTask: Task<Void, Never>?
     private var checkingFloorp = false
@@ -114,7 +118,8 @@ import WebKit
                 guard let self else { return }
                 if let caller = self.floorp, !caller.alive { self.endFloorp(.interrupted) }
                 #if !QA
-                if self.link != nil { self.checkOwnerScreenshot() }
+                if self.link != nil { self.checkGameQuit(); self.checkOwnerScreenshot() }
+                if let game=self.gameCaller, !game.alive { self.cancelGameQuit() }
                 #endif
                 guard self.lastHold > 0,
                       ProcessInfo.processInfo.systemUptime - self.lastHold > 1.5 else { return }
@@ -170,6 +175,7 @@ import WebKit
             }
             return
         }
+        checkGameQuit()
         checkOwnerScreenshot()
         checkSignIn()
     }
@@ -196,6 +202,95 @@ import WebKit
             self.ownerShot = caller
             self.capture(original, caller:caller)
         }
+    }
+
+    // Bind a /quit request to the session that already exists before the
+    // local peer is authenticated. There is deliberately no launch path.
+    private func checkGameQuit() {
+        guard !ending, !checkingGame, gameCaller == nil, !checkingStop, stopCaller == nil,
+            FloorpLink.ticketPending(operation: .gameQuit)
+        else { return }
+        checkingGame = true
+        let original = link
+        let generation = original?.sessionGeneration
+        let playing = original?.info.ownerCanCapture == true
+        Task { @MainActor [weak self] in
+            let caller = await Task.detached(priority: .userInitiated) { FloorpLink.take(.gameQuit) }.value
+            guard let self else { return }
+            self.checkingGame = false
+            guard let caller, caller.alive, !self.ending else { return }
+            guard playing, let original, self.link === original, original.sessionGeneration == generation,
+                original.info.ownerCanCapture
+            else { caller.fail(.noStream); return }
+            guard original.info.console else { caller.fail(.cloud); return }
+            guard !self.confirmation.armed else { caller.fail(.busy); return }
+            self.startGameQuit(original, caller: caller)
+        }
+    }
+
+    private func startGameQuit(_ active: StreamLink, caller: FloorpLink?) {
+        guard !ending, !reconnecting, !checkingStop, stopCaller == nil, floorp == nil,
+            !accountRunning, lastHold == 0, pendingShots == 0, !panel.showingCode
+        else {
+            if let caller {
+                caller.fail(.busy)
+            } else {
+                notify(local("请先结束当前操作。", "Finish the current operation first."))
+            }
+            return
+        }
+        guard active.info.canNavigate else {
+            let reason: GameQuitResult = active.info.console && active.info.keys.isEmpty ? .mapping : .noStream
+            caller?.fail(reason == .mapping ? .mapping : .noStream)
+            notify(local(reason.messages.0, reason.messages.1))
+            return
+        }
+        confirmation.cancel()
+        clearNotice()
+        accountID += 1
+        let id = accountID, generation = active.sessionGeneration
+        accountGeneration = generation
+        gameCaller = caller
+        gameStage = "finding_game"
+        updatePages()
+        accountTask = Task { @MainActor [weak self, weak active] in
+            guard let active else { return }
+            let result = await GameQuit.run(
+                active, id: id, generation: generation,
+                permitted: { [weak self] in
+                    guard let self, self.accountID == id, !self.ending, self.link === active,
+                        self.gameCaller === caller, self.stopCaller == nil
+                    else { return false }
+                    return caller?.alive ?? true
+                },
+                progress: { [weak self] committed in
+                    guard let self, self.accountID == id, committed else { return }
+                    self.gameStage = "checking_exit"
+                    self.updatePages()
+                })
+            guard let self, !self.ending, self.accountID == id, self.link === active, !Task.isCancelled else { return }
+            self.gameCaller = nil
+            self.gameStage = nil
+            self.accountTask = nil
+            switch result {
+            case .quit: caller?.gameFinished(.closed)
+            case .noGame: caller?.gameFinished(.noneRunning)
+            case .unconfirmed: caller?.fail(.gameUnconfirmed)
+            case .mapping: caller?.fail(.mapping)
+            case .interrupted: caller?.fail(.interrupted)
+            case .noStream: caller?.fail(.noStream)
+            case .menu: caller?.fail(.menu)
+            }
+            let (zh, en) = result.messages
+            self.notify(self.local(zh, en))
+        }
+    }
+
+    @objc private func cancelGameQuit() {
+        guard gameStage != nil else { return }
+        let result: GameQuitResult = gameStage == "checking_exit" ? .unconfirmed : .interrupted
+        stopAccount()
+        notify(local(result.messages.0, result.messages.1))
     }
 
     private func cancelOwnerShot() {
@@ -339,7 +434,7 @@ import WebKit
     private func model() -> JSONObject {
         ["preferences": preferences.json, "phase": info.phase, "keys": info.keys,
          "native": info.native, "resetId": resetId, "lang": lang,
-         "console": info.console, "accountStage": accountStage?.rawValue ?? "", "showingCode": panel?.showingCode == true,
+         "console": info.console, "gameStage": gameStage ?? "", "accountStage": accountStage?.rawValue ?? "", "showingCode": panel?.showingCode == true,
          "syncingCode": screenshots.syncingCode,
          "armed": confirmation.armed, "capturing": pendingShots, "captureLimit": CaptureCoordinator.capacity, "notice": notice]
     }
@@ -404,9 +499,14 @@ import WebKit
             if confirmation.armed { confirmation.cancel(); padPage.update(model()) }
             lastHold = ProcessInfo.processInfo.systemUptime
             link?.send(state)
-        case "hide", "capture", "closeStream", "addAccount", "cancelAccount", "dismissCode":
+        case "hide", "capture", "closeStream", "gameQuit", "cancelGameQuit", "addAccount", "cancelAccount", "dismissCode":
             guard let id = data as? Int, id == resetId, panel.isVisible,
                   let link, link.foreground, info.toolsAvailable, !ending else { return }
+            if type == "cancelGameQuit" { cancelGameQuit(); return }
+            if type == "gameQuit" {
+                if info.console && gameStage == nil {startGameQuit(link,caller:nil)}
+                return
+            }
             if type == "dismissCode" { panel.clearCode(); return }
             if ["hide","capture","closeStream"].contains(type) { endFloorp(.interrupted) }
             if type == "addAccount" {
@@ -449,6 +549,9 @@ import WebKit
         panel?.clearCode()
         guard accountRunning else { return }
         accountTask?.cancel()
+        gameCaller?.fail(gameStage=="checking_exit" ? .gameUnconfirmed : .interrupted)
+        gameCaller=nil
+        gameStage=nil
         link?.endAccount(accountID,accountGeneration)
         deliveryID = nil
         accountTask = nil
@@ -888,10 +991,10 @@ import WebKit
 
     private func updateAccountIndicator() {
         let busy = accountRunning || floorp != nil
-        status?.button?.title = busy ? local(" 登录码…", " Sign-in…") : ""
+        status?.button?.title = gameStage != nil ? local(" 退出游戏…"," Quit game…") : busy ? local(" 登录码…", " Sign-in…") : ""
         if busy, accountActivity == nil {
             accountActivity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
-                                                                    reason: "User-requested Xbox sign-in")
+                                                                    reason: "User-requested Xbox navigation")
         } else if !busy, let activity = accountActivity {
             ProcessInfo.processInfo.endActivity(activity)
             accountActivity = nil
@@ -924,7 +1027,10 @@ import WebKit
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        if accountRunning || floorp != nil {
+        if gameStage != nil {
+            menu.addItem(item(local("停止退出游戏操作","Cancel game navigation"), #selector(cancelGameQuit)))
+            menu.addItem(.separator())
+        } else if accountRunning || floorp != nil {
             menu.addItem(item(local("停止获取登录码", "Stop sign-in request"), #selector(cancelSignIn)))
             menu.addItem(.separator())
         }

@@ -30,4 +30,8 @@ if (process.platform === "darwin") {
       "Sources/FrameBuffer.swift", "Sources/StreamLink.swift", "Sources/GuideVision.swift", "Sources/GuideRecognition.swift",
       "Sources/AccountShortcut.swift", "Sources/DeviceCode.swift", "Tests/AccountTests.swift", "-o", "build/account-tests"]);
   run("build/account-tests", []);
+  run("xcrun", ["swiftc", "-swift-version", "5", "Sources/PrivatePipe.swift", "Sources/StreamActions.swift",
+      "Sources/FrameBuffer.swift", "Sources/StreamLink.swift", "Sources/GuideVision.swift", "Sources/QuitVision.swift",
+      "Sources/GameQuit.swift", "Tests/GameQuitTests.swift", "-o","build/game-quit-tests"]);
+  run("build/game-quit-tests", []);
 } else console.log("Skipped AppKit-only checks. Run on macOS for full verification.");

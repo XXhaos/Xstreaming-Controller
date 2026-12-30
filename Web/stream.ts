@@ -75,7 +75,7 @@ export function openStream() {
     unobstructed() && performance.now() - heartbeat <= 1200 && livePlayer(holder) === player);
   const eligible = () => usable() && player._config?.input_legacykeyboard === true;
   // Only an explicit, session-verified menu operation may hold one of the
-  // five navigation buttons when the ordinary overlay is inactive.
+  // fixed navigation buttons when the ordinary overlay is inactive.
   const navigationReady = () => unobstructed() && player._config?.input_legacykeyboard === true &&
     performance.now() - heartbeat <= 1200 && livePlayer(holder) === player;
   let account: ReturnType<typeof accountActions>;
@@ -161,6 +161,8 @@ export function openStream() {
       return pad.apply(data);
     },
     beginAccount: account.begin,
+    beginGameQuit: account.beginGameQuit,
+    gameStep: account.gameStep,
     accountValid: account.valid,
     accountFrame: account.frame,
     accountStep: account.step,

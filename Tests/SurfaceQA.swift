@@ -157,7 +157,7 @@ final class SurfaceQA {
         await advance()
         let disabled = (try? await settings.view.evaluateJavaScript("""
           document.querySelector('[data-pad-tool=capture]').disabled && document.querySelector('[data-pad-tool=close]').disabled &&
-          document.querySelector('[data-pad-tool=account]').disabled
+          document.querySelector('[data-pad-tool=account]').disabled && document.querySelector('[data-pad-tool=gameQuit]').disabled
         """)) as? Bool
         ensure(disabled == true && preview["hide"] != nil && preview["hold"] == nil, "Preview cannot navigate, capture or close, and has no lock control")
         _ = try? await settings.view.evaluateJavaScript("document.querySelector('[data-pad-tool=hide]').click()")
@@ -233,8 +233,10 @@ final class SurfaceQA {
                 self.panel.receive(value)
                 self.regions = (value as? [[Double]])?.count ?? 0
             }
-            if ["closeStream", "capture", "hide", "addAccount", "cancelAccount", "dismissCode"].contains(kind), let id = value as? Int, id == 100 {
+            if ["closeStream", "capture", "hide", "addAccount", "cancelAccount", "dismissCode", "gameQuit", "cancelGameQuit"].contains(kind), let id = value as? Int, id == 100 {
                 self.tools.append(kind)
+                if kind == "gameQuit" { self.panelModel["gameStage"] = "finding_game" }
+                if kind == "cancelGameQuit" { self.panelModel["gameStage"] = "" }
                 if kind == "addAccount" { self.panelModel["accountStage"] = "picker" }
                 if kind == "cancelAccount" { self.panelModel["accountStage"] = "" }
                 if kind == "dismissCode" { self.panel.clearCode() }
@@ -267,7 +269,7 @@ final class SurfaceQA {
         pad.update(model)
         await advance(450)
         boxes = await readLayout(pad.view)
-        ensure(boxes.count == 20, "All 16 controls plus four toolbar buttons are present")
+        ensure(boxes.count == 21, "All 16 controls plus five toolbar buttons are present")
         ensure(panel.isVisible && !panel.isKeyWindow && !panel.isMainWindow &&
                !panel.canBecomeKey && !panel.canBecomeMain && !panel.isOpaque &&
                panel.styleMask.contains(.nonactivatingPanel), "Transparent nonactivating panel")
@@ -355,7 +357,8 @@ final class SurfaceQA {
         let visibleBoxes = boxes
         ensure((boxes["hide"]?[0] ?? 0) < (boxes["capture"]?[0] ?? 0) &&
                (boxes["capture"]?[0] ?? 0) < (boxes["account"]?[0] ?? 0) &&
-               (boxes["account"]?[0] ?? 0) < (boxes["close"]?[0] ?? 0), "Toolbar order is eye, capture, get sign-in code, close")
+               (boxes["account"]?[0] ?? 0) < (boxes["gameQuit"]?[0] ?? 0) &&
+               (boxes["gameQuit"]?[0] ?? 0) < (boxes["close"]?[0] ?? 0), "Toolbar order is eye, capture, get sign-in code, quit game, close")
         let codeAction = try? await pad.view.evaluateJavaScript("""
             (() => {
               const tool = document.querySelector('[data-pad-tool=account]');
@@ -367,12 +370,13 @@ final class SurfaceQA {
         ensure(codeAction as? Bool == true, "Manual get-code control follows Capture and explains local-only delivery")
         await tap("hide")
         boxes = await readLayout(pad.view)
-        ensure(boxes.count == 4 && regions == 1 && boxes["hide"] == visibleBoxes["hide"], "Hidden gamepad keeps toolbar and releases all other hit regions")
+        ensure(boxes.count == 5 && regions == 1 && boxes["hide"] == visibleBoxes["hide"], "Hidden gamepad keeps toolbar and releases all other hit regions")
         let startTools = tools.count
         panelModel["console"] = false
         pad.update(panelModel); await advance()
         await tap("account")
-        ensure(tools.count == startTools, "No account navigation on xCloud")
+        await tap("gameQuit")
+        ensure(tools.count == startTools, "No account or game navigation on xCloud")
         panelModel["console"] = true
         pad.update(panelModel); await advance()
         await tap("account")
@@ -384,6 +388,15 @@ final class SurfaceQA {
                "One toolbar click starts navigation and shows continuous progress while controls are hidden")
         await tap("account")
         ensure(tools.last == "cancelAccount" && latest.isEmpty, "A second click cancels without gamepad input")
+        await tap("gameQuit")
+        let quitState = try? await pad.view.evaluateJavaScript("""
+          document.querySelector('[data-pad-tool=gameQuit]').textContent === '停止操作' &&
+          document.querySelector('[data-pad-tool=account]').disabled &&
+          document.querySelector('.vg-toast')?.textContent.includes('当前游戏')
+        """)
+        ensure(tools.last=="gameQuit" && quitState as? Bool == true && exits == 0, "Quit game starts one task without stopping the stream")
+        await tap("gameQuit")
+        ensure(tools.last=="cancelGameQuit" && latest.isEmpty && exits == 0,"Game navigation can be canceled without A or disconnect")
         let sample = DeviceCode("TEST1234")!
         func showFixture(_ duration: Double) {
             panel.showCode(sample, caption:"Xbox 登录码", status:"正在通过微信输入法同步…", duration:duration)
@@ -469,7 +482,7 @@ final class SurfaceQA {
         pad.update(panelModel); await advance()
         await tap("hide")
         boxes = await readLayout(pad.view)
-        ensure(boxes.count == 20 && regions == 17 && boxes["hide"] == visibleBoxes["hide"], "Second eye click restores all 16 controls at the same coordinates")
+        ensure(boxes.count == 21 && regions == 17 && boxes["hide"] == visibleBoxes["hide"], "Second eye click restores all 16 controls at the same coordinates")
         await tap("close")
         let armed = (try? await pad.view.evaluateJavaScript("document.querySelector('[data-pad-tool=close]').textContent")) as? String
         ensure(exits == 0 && confirmation.armed && armed == "确认关闭", "One click only arms a clearly labeled confirmation")
@@ -491,7 +504,7 @@ final class SurfaceQA {
             panel.present(in: CGRect(x:visible.minX,y:visible.minY,width:CGFloat(w),height:CGFloat(h)))
             await advance(180)
             let placements = await readLayout(pad.view)
-            ensure(placements.count == 20 && placements.values.allSatisfy { r in
+            ensure(placements.count == 21 && placements.values.allSatisfy { r in
                 r[0]-r[2]/2 >= -1 && r[1]-r[3]/2 >= -1 && r[0]+r[2]/2 <= Double(w)+1 && r[1]+r[3]/2 <= Double(h)+1
             }, "WebKit resize \(w)×\(h)")
         }

@@ -299,7 +299,7 @@ final class StreamLink {
         return CGRect(x: x, y: primary.frame.maxY - y - height, width: width, height: height)
     }
 
-    private func call(_ name: String, session: String, object: String, data: [String: Double]? = nil, frameID: Int? = nil, step: GuideStep? = nil, row: Int = 0,
+    private func call(_ name: String, session: String, object: String, data: [String: Double]? = nil, frameID: Int? = nil, step: Int? = nil, row: Int = 0,
                       reply: @escaping PrivatePipe.Reply = { _ in }) {
         let handler: String
         switch name {
@@ -312,6 +312,8 @@ final class StreamLink {
         case "ownerCapture": handler = "function(id){return this.capture(id,true)}"
         case "nextFramePart": handler = "function(id){return this.nextFramePart(id)}"
         case "forgetFrame": handler = "function(id){this.forgetFrame(id)}"
+        case "beginGameQuit": handler = "function(id){return this.beginGameQuit(id)}"
+        case "gameStep": handler = "function(id,key,y){return this.gameStep(id,key,y)}"
         case "beginAccount": handler = "function(id){return this.beginAccount(id)}"
         case "accountValid": handler = "function(id){return this.accountValid(id)}"
         case "accountFrame": handler = "function(id){return this.accountFrame(id)}"
@@ -324,14 +326,14 @@ final class StreamLink {
         }
         var params: JSONObject = ["objectId": object, "functionDeclaration": handler,
                                   "returnByValue": true, "silent": true]
-        if ["capture", "ownerCapture", "beginAccount", "accountStep", "accountValid"].contains(name) { params["awaitPromise"] = true }
+        if ["capture", "ownerCapture", "beginAccount", "accountStep", "beginGameQuit", "gameStep", "accountValid"].contains(name) { params["awaitPromise"] = true }
         if let frameID { params["arguments"] = [["value": frameID]] }
-        if let frameID, let step { params["arguments"] = [["value": frameID], ["value": step.rawValue], ["value": row]] }
+        if let frameID, let step { params["arguments"] = [["value": frameID], ["value": step], ["value": row]] }
         if let data { params["arguments"] = [["value": data]] }
         pipe.request(.call, params, session: session, reply: reply)
     }
 
-    @MainActor private func value(_ name: String, _ token: String, _ ref: String, _ frameID: Int, step: GuideStep? = nil, row: Int = 0) async -> Any? {
+    @MainActor private func value(_ name: String, _ token: String, _ ref: String, _ frameID: Int, step: Int? = nil, row: Int = 0) async -> Any? {
         await withCheckedContinuation { continuation in
             call(name, session: token, object: ref, frameID: frameID, step: step, row: row) { response in
                 guard case .success(let packet) = response, packet["exceptionDetails"] == nil else {
@@ -368,7 +370,7 @@ final class StreamLink {
         return current() ? frame.image : nil
     }
 
-    @MainActor private func accountCall(_ name: String, id: Int, generation: Int, step: GuideStep? = nil, row: Int = 0) async -> Any? {
+    @MainActor private func accountCall(_ name: String, id: Int, generation: Int, step: Int? = nil, row: Int = 0) async -> Any? {
         func safe() -> Bool {
             !closed && !Task.isCancelled && epoch == generation && info.canNavigate &&
                 pressure.isEmpty && now - lastActivity < 0.7
@@ -403,9 +405,22 @@ final class StreamLink {
             guard await accountValid(id, generation) else { return .stopped }
             return .refresh
         }
-        let reply = await accountCall("accountStep", id: id, generation: generation, step: step, row: row)
+        let reply = await accountCall("accountStep", id: id, generation: generation, step: step.rawValue, row: row)
         if reply as? String == "refresh" { return .refresh }
         return reply as? Bool == true ? .sent : .stopped
+    }
+
+    @MainActor func beginGameQuit(_ id: Int, _ generation: Int) async -> Bool {
+        // Never wait for a future connection, pick a console or start a player.
+        await accountCall("beginGameQuit", id: id, generation: generation) as? Bool == true
+    }
+
+    @MainActor func gameStep(_ step: GameStep, _ id: Int, _ generation: Int, row: Int) async -> StepResult {
+        guard step == .guide ? row == 0 : (85...660).contains(row) else { return .stopped }
+        if step == .guide && now - attachedAt < 1.25 { return .refresh }
+        let answer = await accountCall("gameStep", id: id, generation: generation, step: step.rawValue, row: row)
+        if answer as? String == "refresh" { return .refresh }
+        return answer as? Bool == true ? .sent : .stopped
     }
 
     func endAccount(_ id: Int, _ generation: Int) {

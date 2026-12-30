@@ -14,6 +14,7 @@ export type Model = {
   console?: boolean;
   showingCode?: boolean;
   syncingCode?: boolean;
+  gameStage?: "finding_game" | "checking_exit";
   accountStage?: "check" | "preparing" | "guide" | "profile" | "picker" | "login";
   capturing?: number;
   captureLimit?: number;
@@ -61,6 +62,10 @@ const labels = {
   capture: ["截屏", "Capture"],
   copying: ["同步中", "Syncing"],
   capture_hint: ["截取游戏原图，通过微信输入法复制，并发送给已配对的 Telegram 私聊", "Copy the game frame via WeType and send the original to your paired Telegram chat"],
+  game_quit: ["退出游戏", "Quit game"],
+  game_quit_hint: ["退出正在运行的 Xbox 游戏，保留串流。未保存的进度可能丢失。", "Quit the running Xbox game and keep streaming. Unsaved progress may be lost."],
+  finding_game: ["正在核对当前游戏和退出选项…", "Checking the running game and its Quit option…"],
+  checking_exit: ["已选择退出，正在核对结果…", "Quit selected. Verifying the result…"],
   close: ["关闭", "Close"],
   close_hint: ["3 秒内点击两次，断开串流并退出 XStreaming", "Click twice within 3 seconds to disconnect and quit XStreaming"],
   confirm: ["确认关闭", "Confirm"],

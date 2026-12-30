@@ -37,21 +37,27 @@ type Pad = ReturnType<typeof connectVirtualKeyboard>;
 // Mirrors GuideStep. The overlay is never given access to these primitives.
 const steps: ButtonName[] = ["Nexus", "RightShoulder", "DPadDown", "DPadUp", "A"];
 
-export function sameMenu(before: Uint8ClampedArray, after: Uint8ClampedArray, row = 0) {
+// Separate action indices for GameStep. The only confirmation is explicit
+// Quit on a verified central context menu. Other A actions are undefined.
+const gameSteps: ButtonName[] = ["Nexus", "Menu", "DPadDown", "DPadUp", "A", "B", "DPadDown", "DPadUp", "B"];
+
+export function sameMenu(before: Uint8ClampedArray, after: Uint8ClampedArray, row = 0, center = false) {
   if (before.length !== 140 * 240 * 4 || before.length !== after.length) return false;
   // The focus frame moves with the highlighted row. Changes in the rest of
   // the game, the Guide clock or a friend's online status shouldn't mask it.
   const y0 = row ? Math.max(0, Math.floor((row - 62) / 3)) : 32;
   const y1 = row ? Math.min(240, Math.ceil((row + 62) / 3)) : 220;
   let changed = 0;
-  for (let y = y0; y < y1; y++) for (let x = 18; x < 132; x++) {
+  // Exclude the live game beyond the edges of the narrower context menu.
+  const right = center ? 121 : 132;
+  for (let y = y0; y < y1; y++) for (let x = 18; x < right; x++) {
     const i = (y * 140 + x) * 4;
     if (Math.abs(before[i] - after[i]) + Math.abs(before[i+1] - after[i+1]) + Math.abs(before[i+2] - after[i+2]) > 105) changed++;
   }
-  return changed < (y1 - y0) * 114 * (row ? 0.012 : 0.05);
+  return changed < (y1 - y0) * (right - 18) * (row ? 0.012 : 0.05);
 }
 
-function sample(video: HTMLVideoElement, encode: boolean, frame?: VideoFrame) {
+function sample(video: HTMLVideoElement, encode: boolean, frame?: VideoFrame, game = false) {
   if (video.videoWidth < 640 || video.videoHeight < 360 || !Number.isFinite(video.currentTime)) return;
   const canvas = document.createElement("canvas");
   canvas.width = 1280; canvas.height = 720;
@@ -63,7 +69,12 @@ function sample(video: HTMLVideoElement, encode: boolean, frame?: VideoFrame) {
     if (encode && (!data.startsWith("data:image/jpeg;base64,") || data.length > 1700000)) return;
     ctx.drawImage(canvas, 0, 0, 420, 720, 0, 0, 140, 240);
     const pixels = ctx.getImageData(0, 0, 140, 240).data;
-    return { data: data.slice(23), pixels, time: video.currentTime };
+    let center: Uint8ClampedArray | undefined;
+    if (game) {
+      ctx.drawImage(canvas, 430, 0, 420, 720, 0, 0, 140, 240);
+      center = ctx.getImageData(0, 0, 140, 240).data;
+    }
+    return { data: data.slice(23), pixels, center, time: video.currentTime };
   } finally { canvas.width = canvas.height = 0; }
 }
 
@@ -71,7 +82,14 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
   const id = consoleID(location.search);
   const pc = player._webrtcClient;
   let pending = 0, active = 0, until = 0, tapping = false;
-  let opening: { n: number; session?: string } | undefined;
+  let gameMode = false, inOptions = false, guideSent = false, postGuide = false, sawMenu = false;
+  let lastCenter: Uint8ClampedArray | undefined;
+  const currentTitle = () => {
+    const t = (window as Window & { _xboxTitleId?: unknown })._xboxTitleId;
+    return typeof t === "number" && Number.isSafeInteger(t) && t >= 0 ? t : undefined;
+  };
+  let initialTitle: number | undefined;
+  let opening: { n: number; session?: string; game: boolean } | undefined;
   let retired = 0;
   let stamp = 0, lastTime = -1, taps = 0, selections = 0;
   let last: Uint8ClampedArray | undefined;
@@ -99,6 +117,8 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
     callback = undefined; decoded = lastFrame = -1;
     lastTimestamp = undefined;
     pending = active = until = taps = selections = 0;
+    gameMode = inOptions = guideSent = postGuide = sawMenu = false;
+    lastCenter = initialTitle = undefined;
     last = video = sessionId = undefined; source = null; lastTime = -1;
     if (tapping) { tapping = false; pad.release(); }
     finishTap?.();
@@ -112,7 +132,8 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
     });
   }
   function current() {
-    return !!id && consoleID(location.search) === id && pc === player._webrtcClient && eligible() &&
+    return (!gameMode || selections > 0 || initialTitle === currentTitle()) &&
+      !!id && consoleID(location.search) === id && pc === player._webrtcClient && eligible() &&
       performance.now() < until && pad.mappingCurrent() && !!video && video.isConnected && video.srcObject === source &&
       source instanceof MediaStream && source.active && source.getVideoTracks().some(t => t.readyState === "live" && !t.muted) &&
       video.readyState >= 2 && !video.paused && !video.ended && !video.error && (tapping || idle());
@@ -142,10 +163,10 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
   // during the interval between two probes.
   const stillOpening = () => !!id && consoleID(location.search) === id &&
     pc === player._webrtcClient && eligible() && pad.mappingCurrent() && idle();
-  async function begin(n: number): Promise<boolean | "wait"> {
+  async function begin(n: number, game: boolean): Promise<boolean | "wait"> {
     if (!id || !pc || !Number.isSafeInteger(n) || n <= retired || active || pending ||
-        (opening && opening.n !== n)) return false;
-    const attempt = opening ??= {n};
+        (opening && (opening.n !== n || opening.game !== game))) return false;
+    const attempt = opening ??= {n,game};
     const reject = () => { if (opening === attempt) cancel(); return false; };
     if (!stillOpening()) return reject();
     const session = sessionOnPage(holder, player);
@@ -183,6 +204,8 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
           (state.playerState && !["pending","queued","started"].includes(state.playerState))) return reject();
       if (state.playerState !== "started" || state.type !== "home" || !state.target || state.id !== session) return "wait";
       video = element; source = media; sessionId = session;
+      gameMode = game;
+      if (game) initialTitle = currentTitle();
       until = performance.now() + 85000;
       if (!current()) return reject();
       opening = undefined; active = n;
@@ -215,35 +238,47 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
       } else if (!presented) {
         return null;
       }
-      const image = sample(video, true, imageFrame);
+      const image = sample(video, true, imageFrame, gameMode);
       if (!image || image.time <= lastTime) return null;
       // Preparation is bounded separately. Only the first decoded frame
       // starts the navigation budget. Later reads do not extend it.
       if (lastTime < 0) until = performance.now() + 85000;
-      last = image.pixels; lastTime = image.time; lastFrame = decoded; lastTimestamp = timestamp;
+      last = image.pixels; lastCenter = image.center; lastTime = image.time; lastFrame = decoded; lastTimestamp = timestamp;
       stamp = performance.now();
       return image.data;
     } finally { imageFrame?.close(); }
   }
-  async function step(n: number, index: number, row: number) {
-    if (!valid(n) || !video || tapping || !Number.isInteger(index) || index < 0 || index >= steps.length ||
-        !pad.keys[steps[index]] || !last || taps >= 56 || (index === 0 && taps !== 0)) return false;
-    const select = steps[index] === "A";
-    if (!Number.isInteger(row) || (select ? row < 85 || row > 680 || selections >= 2 : row !== 0)) return false;
+  async function step(n: number, index: number, row: number, game: boolean) {
+    const keys = game ? gameSteps : steps;
+    if (!valid(n) || gameMode !== game || !video || tapping || !Number.isInteger(index) || index < 0 ||
+        index >= keys.length || !pad.keys[keys[index]] || !last || taps >= 56 || !Number.isInteger(row)) return false;
+    const select = keys[index] === "A";
+    const center = game && index >= 4 && index <= 7;
+    if (game) {
+      if (index === 0 ? row !== 0 || (selections ? postGuide : guideSent || taps !== 0) : row < 85 || row > 660) return false;
+      if ((!sawMenu && index === 8) || center !== inOptions || (select && (selections !== 0 || row < 130 || row > 625))) return false;
+    } else if ((index === 0 && taps !== 0) || (select ? row < 85 || row > 680 || selections >= 2 : row !== 0)) return false;
     try {
       if (!await verified() || !valid(n) || !last || !video) return false;
-      const check = sample(video, false);
+      const check = sample(video, false, undefined, game);
       if (!check || check.time < lastTime) return false;
       // Only this pre-press branch may ask the host for another observation.
       // A failed/unknown reply after pad.apply is never retried.
-      if (performance.now() - stamp > 1350 || (index !== 0 && !sameMenu(last, check.pixels, row))) {
+      const same = center ? !!lastCenter && !!check.center && sameMenu(lastCenter, check.center, row, true) &&
+        sameMenu(lastCenter, check.center, 0, true) : sameMenu(last, check.pixels, row);
+      if (performance.now() - stamp > 1350 || (index !== 0 && !same)) {
         last = undefined;
         return "refresh";
       }
       last = undefined;
       tapping = true; taps++;
+      if (game) {
+        if (index === 0) { if (selections) postGuide = true; else guideSent = true; }
+        if (index === 1) inOptions = sawMenu = true;
+        if (index === 5 || select) inOptions = false;
+      }
       if (select) selections++;
-      if (!pad.apply({[steps[index]]: 1})) return false;
+      if (!pad.apply({[keys[index]]: 1})) return false;
       // The native status heartbeat also completes the tap if Chromium
       // coalesces this short timer while the window is behind another app.
       releaseAt = performance.now() + 85;
@@ -261,7 +296,11 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
     } catch { return false; }
     finally { if (active === n && tapping) { tapping = false; pad.release(); } }
   }
-  return { begin, valid: validate, frame, step, cancel, get isConsole() { return !!id && consoleID(location.search) === id; },
+  return { begin: (n: number) => begin(n, false), beginGameQuit: (n: number) => begin(n, true),
+    valid: validate, frame,
+    step: (n: number, i: number, y: number) => step(n, i, y, false),
+    gameStep: (n: number, i: number, y: number) => step(n, i, y, true),
+    cancel, get isConsole() { return !!id && consoleID(location.search) === id; },
     get tapping() { return tapping; },
     check: () => {
       if ((active && !current()) || (opening && !stillOpening())) cancel();

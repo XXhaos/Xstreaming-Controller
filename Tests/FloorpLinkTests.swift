@@ -13,16 +13,29 @@ import Darwin
     static func client(_ folder: URL, _ mode: String) {
         let peer = mode == "wrong" ? getpid() : getppid()
         let isStop = mode.hasPrefix("stop")
-        let operation: FloorpLink.Operation = mode.hasPrefix("shot") ? .screenshot :
+        let operation: FloorpLink.Operation = mode.hasPrefix("game") ? .gameQuit : mode.hasPrefix("shot") ? .screenshot :
             mode.hasPrefix("upload") ? .upload : isStop ? .stop : .signIn
         let link = FloorpLink.connectToBot(folder,owner:peer,operation:operation)
-        if ["wrong","malformed","extra","eof","stopExtra","stopSignIn","stopShort","shotExtra","uploadBad"].contains(mode) {
+        if ["wrong","malformed","extra","eof","stopExtra","stopSignIn","stopShort","shotExtra","uploadBad","gameStop","gameExtra"].contains(mode) {
             check(link == nil, "reject invalid request " + mode)
             return
         }
         guard let link else { print("FAIL companion authenticated connection"); exit(1) }
         if mode == "signinImage" || mode == "stopImage" {
             check(link.sendImage(large,result:CaptureResult(.copied)) == .rejected,"no image via text operation")
+            return
+        }
+        if operation == .gameQuit {
+            switch mode {
+            case "gameClosed":link.gameFinished(.closed)
+            case "gameNone":link.gameFinished(.noneRunning)
+            case "gameAmbiguous":link.fail(.gameUnconfirmed)
+            case "gameIdle":link.fail(.noStream)
+            case "gameWrong":link.stopped(.stopped)
+            case "gameCode":link.deliver(DeviceCode("TEST1234")!,result:CaptureResult(.copied))
+            default:fatalError("invalid fixture")
+            }
+            check(!link.alive,"game result sent only once")
             return
         }
         if operation == .screenshot || operation == .upload {
@@ -84,6 +97,7 @@ import Darwin
         try scenario(dir, operation:.stop)
         try scenario(dir, operation:.screenshot)
         try scenario(dir, operation:.upload)
+        try scenario(dir, operation:.gameQuit)
         print("PASS local companion: \(count) checks using disposable processes")
     }
     static func scenario(_ dir: URL, operation: FloorpLink.Operation) throws {
@@ -123,6 +137,10 @@ import Darwin
         ] : operation == .upload ? [
             ("uploadBad",""),("uploadBadData","ERR canceled\n"),("uploadOk","copied 1"),
             ("uploadFailed","failed 0"),("uploadUnknown","copied 1")
+        ] : operation == .gameQuit ? [
+            ("gameStop",""),("gameExtra",""),("gameClosed","OK GAME_CLOSED\n"),
+            ("gameNone","OK NO_RUNNING_GAME\n"),("gameAmbiguous","ERR gameUnconfirmed\n"),
+            ("gameIdle","ERR noStream\n"),("gameWrong","ERR canceled\n"),("gameCode","ERR canceled\n")
         ] : operation == .stop ? [
             ("stopImage","ERR canceled\n"),
             ("stop","OK STOPPED\n"),("stopIdle","OK IDLE\n"),("stopQuit","OK QUIT\n"),
@@ -144,6 +162,7 @@ import Darwin
             let conn = accept(fd,nil,nil)
             check(conn >= 0,"accept " + mode)
             let frames = ["malformed":"XSC1 OTHER!\n", "extra":"XSC1 SIGNIN\nX",
+                          "gameStop":"XSC1 STOP\n", "gameExtra":"XSC1 QUITGAME\nX",
                           "shotExtra":"XSC1 SCREENSHOT\nX", "uploadBad":"XSC1 SCREENSHOT\n",
                           "stopExtra":"XSC1 STOP\nX", "stopSignIn":"XSC1 SIGNIN\n", "stopShort":"XSC1 ST"]
             let frame = frames[mode] ?? operation.frame

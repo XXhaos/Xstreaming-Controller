@@ -45,6 +45,7 @@ final class PrivatePipe {
     var controls = true
     var accountCalls = 0
     var accountSteps = 0
+    var gameStarts = 0, gameSteps = 0
     var manualPresses = 0
     var loginImage: Data?
     var images = 0
@@ -92,7 +93,7 @@ final class PrivatePipe {
                 if holdStatus { deferred = reply; return }
                 if !playback { answer(NSNull()); return }
                 let clear = !loading && !blocked
-                let keys = ["A":"virtual","Nexus":"guide","RightShoulder":"rb","DPadDown":"down","DPadUp":"up"]
+                let keys = ["A":"virtual","Nexus":"guide","RightShoulder":"rb","DPadDown":"down","DPadUp":"up","Menu":"options","B":"back"]
                 answer(["ready":controls && clear, "usable":clear, "keys":controls ? keys : [:],
                         "console":true, "accountReady":controls && clear,
                         "ownerStop":loading ? "loading" : blocked ? "blocked" : "ready",
@@ -100,6 +101,10 @@ final class PrivatePipe {
             } else if command.contains("this.accountFrame"), let loginImage {
                 images += 1
                 answer(loginImage.base64EncodedString())
+            } else if command.contains("this.beginGameQuit") {
+                gameStarts += 1; answer(true)
+            } else if command.contains("this.gameStep") {
+                gameSteps += 1; answer(true)
             } else if command.contains("this.beginAccount") || command.contains("this.accountValid") ||
                          command.contains("this.accountStep") {
                 accountCalls += 1
