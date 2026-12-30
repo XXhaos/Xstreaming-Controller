@@ -1,4 +1,4 @@
-// Run with a development Electron distribution after test:pages. This process
+// Run through test:background with a development Electron distribution. This process
 // owns only an isolated, synthetic React player. No production app is used.
 const { app, BrowserWindow, protocol, session } = require("electron");
 const fs = require("node:fs");
@@ -7,17 +7,17 @@ const assert = require("node:assert/strict");
 const { setTimeout: wait } = require("node:timers/promises");
 const root = path.join(__dirname, "..");
 const assets = process.env.XSC_TEST_ASSETS || path.join(root, "build/web");
-const fixture = fs.readFileSync(path.join(root,"build/offline-page.js"),"utf8");
-const stream = fs.readFileSync(path.join(assets,"stream.js"),"utf8");
-const start = fs.readFileSync(path.join(assets,"signin-start.js"),"utf8");
 app.setName("Offline player test");
 app.dock?.hide();
 app.commandLine.appendSwitch("disable-background-networking");
 protocol.registerSchemesAsPrivileged([{scheme:"app",privileges:{standard:true,secure:true}}]);
-const html = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; media-src blob:; connect-src \'none\'"><div id="root"></div><script>' +
-  fixture.replace(/<\/script/gi,"<\\/script") + "</script>";
 const timeout = setTimeout(()=>{ console.error("FAIL offline window timeout");app.exit(1) },35000);
 app.whenReady().then(async()=>{
+  const fixture = fs.readFileSync(path.join(root,"build/offline-page.js"),"utf8");
+  const stream = fs.readFileSync(path.join(assets,"stream.js"),"utf8");
+  const start = fs.readFileSync(path.join(assets,"signin-start.js"),"utf8");
+  const html = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; media-src blob:; connect-src \'none\'"><div id="root"></div><script>' +
+    fixture.replace(/<\/script/gi,"<\\/script") + "</script>";
   const isolated = session.fromPartition("xsc-background-test");
   isolated.setPermissionRequestHandler((_w,_p,respond)=>respond(false));
   isolated.webRequest.onBeforeRequest({urls:["http://*/*","https://*/*","ws://*/*","wss://*/*"]},

@@ -18,6 +18,8 @@ PASS 5 background checks including an unfocused and hidden Electron window, tool
 PASS 27 private companion tests with local mocks
 PASS DMG verification, read-only mount, copy comparison, universal binary and bundle checks
 PASS Original application hashes and tracked source comparison
+PASS Standalone background tests from a clean source archive, four installed web resources reproduced
+PASS Missing fixtures and premature zero-status Electron exit fail the test runner
 
 No code submission, real Telegram delivery, phone receipt, live xCloud, hardware gamepad or Intel runtime test.
 Ad-hoc local signatures only. No Apple notarization.
