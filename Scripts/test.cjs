@@ -18,7 +18,9 @@ if (process.platform === "darwin") {
       "Tests/CaptureTests.swift", "-o", "build/capture-tests"]);
   run("build/capture-tests", []);
   run("xcrun", ["swiftc", "-swift-version", "5", "Sources/InputSources.swift", "Sources/DeviceCode.swift",
-      "Sources/Capture.swift", "Sources/FloorpLink.swift", "Tests/FloorpLinkTests.swift", "-o","build/companion-tests"]);
+      "Sources/Capture.swift", "Sources/FloorpLink.swift", "Sources/PrivatePipe.swift", "Sources/StreamActions.swift",
+      "Sources/FrameBuffer.swift", "Sources/StreamLink.swift", "Sources/GuideVision.swift", "Sources/GuideRecognition.swift",
+      "Sources/ConsoleProfiles.swift","Sources/ProfileVision.swift","Sources/ProfileNavigator.swift","Tests/FloorpLinkTests.swift", "-o","build/companion-tests"]);
   run("build/companion-tests", []);
   run("xcrun", ["swiftc", "-swift-version", "5", "Sources/PrivatePipe.swift",
       "Tests/PipeTests.swift", "-o", "build/pipe-tests"]);
@@ -32,6 +34,11 @@ if (process.platform === "darwin") {
   run("build/account-tests", []);
   run("xcrun", ["swiftc", "-swift-version", "5", "Sources/PrivatePipe.swift", "Sources/StreamActions.swift",
       "Sources/FrameBuffer.swift", "Sources/StreamLink.swift", "Sources/GuideVision.swift", "Sources/QuitVision.swift",
-      "Sources/GameQuit.swift", "Tests/GameQuitTests.swift", "-o","build/game-quit-tests"]);
+      "Sources/GameQuit.swift","Sources/ApexNavigator.swift","Sources/ApexVision.swift", "Tests/GameQuitTests.swift", "-o","build/game-quit-tests"]);
   run("build/game-quit-tests", []);
+  run("xcrun", ["swiftc","-swift-version","5","Sources/PrivatePipe.swift","Sources/StreamActions.swift",
+      "Sources/FrameBuffer.swift","Sources/StreamLink.swift","Sources/GuideVision.swift","Sources/GuideRecognition.swift",
+      "Sources/DeviceCode.swift","Sources/ConsoleProfiles.swift","Sources/ProfileVision.swift","Sources/ProfileNavigator.swift",
+      "Tests/ProfileTests.swift","-o","build/profile-tests"]);
+  run("build/profile-tests", []);
 } else console.log("Skipped AppKit-only checks. Run on macOS for full verification.");

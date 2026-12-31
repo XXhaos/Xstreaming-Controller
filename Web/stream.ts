@@ -147,7 +147,7 @@ export function openStream() {
       if (!account.tapping && (!ready || !holding)) pad.release();
       return {
         accountReady: account.isConsole && navigationReady(),
-        ready, console: account.isConsole, usable: usableNow, keys: player._config.input_legacykeyboard === true ? pad.keys : {}, native: player._gamepad_kernal === "Native",
+        ready, console: account.isConsole, activeGame: account.isConsole ? account.activeGame : "none", usable: usableNow, keys: player._config.input_legacykeyboard === true ? pad.keys : {}, native: player._gamepad_kernal === "Native",
         ownerStop: clear ? "ready" : document.querySelector(".loading") ? "loading" : "blocked",
         locked: !!document.pointerLockElement, x: window.screenX,
         y: window.screenY + Math.max(0, window.outerHeight - window.innerHeight),
@@ -162,6 +162,11 @@ export function openStream() {
     },
     beginAccount: account.begin,
     beginGameQuit: account.beginGameQuit,
+    beginApex: account.beginApex,
+    apexStep: account.apexStep,
+    beginProfiles: account.beginProfiles,
+    armProfiles: account.armProfiles,
+    profileStep: account.profileStep,
     gameStep: account.gameStep,
     accountValid: account.valid,
     accountFrame: account.frame,

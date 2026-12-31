@@ -1,10 +1,14 @@
-XStreaming Controller v1.2.8 (12), 2026-12-30
-PASS JS 53, core Swift 171, capture 310, IPC 185, flow 99, account 238, quit 60
-PASS local pages 63 and HeroUI pages 63
-PASS native panel 84 and background window 11
-PASS 4 input replays, 65 gamepad packets each, zero keyboard/mouse/pointer
-PASS paired script tests, Xbox 50, background 8, browser screenshots 33
-PASS real console, 3 games, no game, app first, stream retained
-PASS companion command menu registration and idle guard
-PASS universal DMG, bundle signatures, original integrity
-See TEST-REPORT.md for live versus simulated coverage.
+XStreaming Controller 1.2.10 (14) · 2026-12-31
+PASS TypeScript, 59 JavaScript tests, 171 Swift core checks, 310 capture checks
+PASS 231 companion checks, 16 large pipe replies, 99 flow checks, 238 account checks
+PASS 60 game exit, 49 Apex navigation and Vision, 84 console profile checks
+PASS 96 native panel and settings checks, portable and HeroUI page checks 63 each
+PASS 11 background checks, full-screen visibility, stacking, bounds and focus
+PASS 4 installed player replays, 65 gamepad packets each, no keyboard/mouse/pointer packets
+PASS paired script tests, 63 Xbox, 8 macOS background, 33 browser screenshot checks
+PASS Series S lobby > Menu > View > A > verified Apex title > Guide > verified quit
+PASS Series S recent and library starts, already-open detection and pre-login exit
+PASS installed toolbar, Telegram private photo receipt, WeType PNG and TIFF, prior source restored
+PASS local release signatures and native arm64, static x86_64, DMG mount and copy
+PASS stream disconnected, original client integrity unchanged
+See TEST-REPORT.md for the scope of live, previous-build and simulated tests.

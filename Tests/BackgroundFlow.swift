@@ -3,10 +3,13 @@
 import AppKit
 
 final class FloorpLink: @unchecked Sendable {
-    enum Operation { case signIn, stop, screenshot, upload, gameQuit }
+    enum Operation { case signIn, stop, screenshot, upload, gameQuit, whitelist, logout }
+    func offerProfiles(_ proposal: ProfileReview) -> Bool { false }
+    func readProfileChoice(_ proposal: ProfileReview) -> ProfileReview.Choice? { .cancel }
+    func profilesFinished(_ result: ProfileResult) { fatalError("Unexpected profile action") }
     enum Failure { case busy, missing, external, launch, selectConsole, cloud, timeout, mapping, connection,
-                        interrupted, menu, login, restriction, vision, transfer, restore, video, canceled, disconnect, noStream, gameUnconfirmed }
-    enum GameReply { case closed, noneRunning }
+                        interrupted, menu, login, restriction, vision, transfer, restore, video, canceled, disconnect, noStream, gameUnconfirmed, apexBlocked }
+    enum GameReply { case closed, noneRunning, apexClosed }
     func gameFinished(_ status:GameReply) {fatalError("Unexpected game action")}
     enum StopReply { case stopped, quit, idle }
     static let request = FloorpLink()

@@ -77,6 +77,15 @@ enum GuideStep: Int { case guide, next, down, up, select }
 enum GameStep: Int {
     case guide, menu, down, up, quit, back, optionDown, optionUp, dismiss
 }
+/// Matches Web/lib/apex.ts. The launch path has no exit or profile actions.
+enum ApexStep: Int {
+    case guide, down, up, inspect, back, openRecent, library, seeAll
+    case enterGrid, right, nextRow, left, openInstalled, play
+    case leaveOptions, resume, menu, view, confirmSignOut, reopenGuide
+}
+enum ProfileStep: Int {
+    case guide, nextTab, up, down, left, right, openSettings, openAccounts, inspect, selectRemove, confirm, back
+}
 enum StepResult { case sent, refresh, stopped }
 enum AccountStart { case ready, waiting, rejected }
 

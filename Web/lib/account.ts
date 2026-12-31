@@ -1,4 +1,5 @@
 import type xStreamingPlayer from "xstreaming-player";
+import { ApexGate, apexKeys, apexTitle, sameApexFrame } from "./apex";
 import type { InputFrame } from "xstreaming-player/dist/Channel/Input";
 import { axes, buttons, type ButtonName } from "./virtualKeyboard";
 import type { connectVirtualKeyboard } from "./playerBridge";
@@ -41,6 +42,33 @@ const steps: ButtonName[] = ["Nexus", "RightShoulder", "DPadDown", "DPadUp", "A"
 // Quit on a verified central context menu. Other A actions are undefined.
 const gameSteps: ButtonName[] = ["Nexus", "Menu", "DPadDown", "DPadUp", "A", "B", "DPadDown", "DPadUp", "B"];
 
+// Profile actions are scoped to one verified player. A read-only request can
+// open Settings and the accounts list but cannot select an account or remove it.
+const profileSteps: ButtonName[] = ["Nexus", "RightShoulder", "DPadUp", "DPadDown", "DPadLeft", "DPadRight",
+  "A", "A", "A", "DPadLeft", "A", "B"];
+
+export function sameProfileFrame(a?: Uint8ClampedArray, b?: Uint8ClampedArray, action = 0, row = 0) {
+  if (!a || !b || a.length !== 320 * 180 * 4 || b.length !== a.length) return false;
+  function equal(left: number, top: number, width: number, height: number, ratio: number) {
+    let changed = 0;
+    const max = width * height * ratio;
+    for (let y=top; y<top+height; y++) for (let x=left; x<left+width; x++) {
+      const i = (y*320+x)*4;
+      if (Math.abs(a![i]-b![i])+Math.abs(a![i+1]-b![i+1])+Math.abs(a![i+2]-b![i+2]) > 100 &&
+          ++changed > max) return false;
+    }
+    return true;
+  }
+  if (action === 9 || action === 10)
+    return equal(20,37,280,16,0.001) && equal(20,116,115,27,0.003) && equal(20,55,280,21,0.004);
+  if (action === 8)
+    return equal(120,122,80,12,0.0015) && equal(126,56,68,68,0.003) && equal(95,20,130,20,0.003);
+  if (action === 7) return equal(165,101,85,33,0.004) && equal(5,43,235,90,0.009);
+  if (action === 6 || action === 1 || ((action === 2 || action === 3) && row > 0))
+    return equal(15,Math.max(18, Math.min(136,Math.floor(row/4)-12)),86,24,0.012);
+  return equal(5,26,300,119,0.015);
+}
+
 export function sameMenu(before: Uint8ClampedArray, after: Uint8ClampedArray, row = 0, center = false) {
   if (before.length !== 140 * 240 * 4 || before.length !== after.length) return false;
   // The focus frame moves with the highlighted row. Changes in the rest of
@@ -57,7 +85,7 @@ export function sameMenu(before: Uint8ClampedArray, after: Uint8ClampedArray, ro
   return changed < (y1 - y0) * (right - 18) * (row ? 0.012 : 0.05);
 }
 
-function sample(video: HTMLVideoElement, encode: boolean, frame?: VideoFrame, game = false) {
+function sample(video: HTMLVideoElement, encode: boolean, frame?: VideoFrame, game = false, profiles = false) {
   if (video.videoWidth < 640 || video.videoHeight < 360 || !Number.isFinite(video.currentTime)) return;
   const canvas = document.createElement("canvas");
   canvas.width = 1280; canvas.height = 720;
@@ -67,6 +95,16 @@ function sample(video: HTMLVideoElement, encode: boolean, frame?: VideoFrame, ga
     ctx.drawImage(frame ?? video, 0, 0, 1280, 720);
     const data = encode ? canvas.toDataURL("image/jpeg", 0.92) : "";
     if (encode && (!data.startsWith("data:image/jpeg;base64,") || data.length > 1700000)) return;
+    let proof: Uint8ClampedArray | undefined;
+    if (profiles) {
+      const small = document.createElement("canvas");
+      small.width = 320; small.height = 180;
+      const g = small.getContext("2d", { alpha:false, willReadFrequently:true });
+      if (!g) return;
+      g.drawImage(canvas,0,0,320,180);
+      proof = g.getImageData(0,0,320,180).data;
+      small.width = small.height = 0;
+    }
     ctx.drawImage(canvas, 0, 0, 420, 720, 0, 0, 140, 240);
     const pixels = ctx.getImageData(0, 0, 140, 240).data;
     let center: Uint8ClampedArray | undefined;
@@ -74,7 +112,7 @@ function sample(video: HTMLVideoElement, encode: boolean, frame?: VideoFrame, ga
       ctx.drawImage(canvas, 430, 0, 420, 720, 0, 0, 140, 240);
       center = ctx.getImageData(0, 0, 140, 240).data;
     }
-    return { data: data.slice(23), pixels, center, time: video.currentTime };
+    return { data: data.slice(23), pixels, center, proof, time: video.currentTime };
   } finally { canvas.width = canvas.height = 0; }
 }
 
@@ -84,12 +122,15 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
   let pending = 0, active = 0, until = 0, tapping = false;
   let gameMode = false, inOptions = false, guideSent = false, postGuide = false, sawMenu = false;
   let lastCenter: Uint8ClampedArray | undefined;
+  let profiles: {write: boolean; armed: boolean; remaining: number; prompt: number; settings: boolean} | undefined;
+  let proof: Uint8ClampedArray | undefined;
   const currentTitle = () => {
     const t = (window as Window & { _xboxTitleId?: unknown })._xboxTitleId;
     return typeof t === "number" && Number.isSafeInteger(t) && t >= 0 ? t : undefined;
   };
   let initialTitle: number | undefined;
-  let opening: { n: number; session?: string; game: boolean } | undefined;
+  let apex: ApexGate | undefined;
+  let opening: { n: number; session?: string; game: boolean; mode: number } | undefined;
   let retired = 0;
   let stamp = 0, lastTime = -1, taps = 0, selections = 0;
   let last: Uint8ClampedArray | undefined;
@@ -119,6 +160,8 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
     pending = active = until = taps = selections = 0;
     gameMode = inOptions = guideSent = postGuide = sawMenu = false;
     lastCenter = initialTitle = undefined;
+    profiles = proof = undefined;
+    apex = undefined;
     last = video = sessionId = undefined; source = null; lastTime = -1;
     if (tapping) { tapping = false; pad.release(); }
     finishTap?.();
@@ -132,7 +175,10 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
     });
   }
   function current() {
-    return (!gameMode || selections > 0 || initialTitle === currentTitle()) &&
+    const title = currentTitle();
+    const titleMatches = initialTitle === title ||
+      (apex?.switched && title === apexTitle && (!initialTitle || initialTitle === apexTitle));
+    return (!gameMode || selections > 0 || titleMatches) &&
       !!id && consoleID(location.search) === id && pc === player._webrtcClient && eligible() &&
       performance.now() < until && pad.mappingCurrent() && !!video && video.isConnected && video.srcObject === source &&
       source instanceof MediaStream && source.active && source.getVideoTracks().some(t => t.readyState === "live" && !t.muted) &&
@@ -163,10 +209,10 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
   // during the interval between two probes.
   const stillOpening = () => !!id && consoleID(location.search) === id &&
     pc === player._webrtcClient && eligible() && pad.mappingCurrent() && idle();
-  async function begin(n: number, game: boolean): Promise<boolean | "wait"> {
+  async function begin(n: number, game: boolean, mode = 0): Promise<boolean | "wait"> {
     if (!id || !pc || !Number.isSafeInteger(n) || n <= retired || active || pending ||
-        (opening && (opening.n !== n || opening.game !== game))) return false;
-    const attempt = opening ??= {n,game};
+        (opening && (opening.n !== n || opening.game !== game || opening.mode !== mode))) return false;
+    const attempt = opening ??= {n,game,mode};
     const reject = () => { if (opening === attempt) cancel(); return false; };
     if (!stillOpening()) return reject();
     const session = sessionOnPage(holder, player);
@@ -205,7 +251,12 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
       if (state.playerState !== "started" || state.type !== "home" || !state.target || state.id !== session) return "wait";
       video = element; source = media; sessionId = session;
       gameMode = game;
-      if (game) initialTitle = currentTitle();
+      if (mode === 1 || mode === 2) profiles = {write:mode === 2,armed:false,remaining:0,prompt:0,settings:false};
+      if (game) {
+        initialTitle = currentTitle();
+        if (mode === 3 && initialTitle && initialTitle !== apexTitle) return reject();
+        apex = new ApexGate(mode === 3);
+      }
       until = performance.now() + 85000;
       if (!current()) return reject();
       opening = undefined; active = n;
@@ -238,33 +289,47 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
       } else if (!presented) {
         return null;
       }
-      const image = sample(video, true, imageFrame, gameMode);
+      const image = sample(video, true, imageFrame, gameMode, !!profiles || !!apex);
       if (!image || image.time <= lastTime) return null;
       // Preparation is bounded separately. Only the first decoded frame
       // starts the navigation budget. Later reads do not extend it.
-      if (lastTime < 0) until = performance.now() + 85000;
+      if (lastTime < 0) until = performance.now() + (profiles ? 420000 : gameMode ? 165000 : 85000);
+      proof = image.proof;
       last = image.pixels; lastCenter = image.center; lastTime = image.time; lastFrame = decoded; lastTimestamp = timestamp;
       stamp = performance.now();
       return image.data;
     } finally { imageFrame?.close(); }
   }
-  async function step(n: number, index: number, row: number, game: boolean) {
-    const keys = game ? gameSteps : steps;
+  async function step(n: number, index: number, row: number, game: boolean, profile = false, special = false) {
+    if (profile !== !!profiles) return false;
+    const keys = special ? apexKeys : profile ? profileSteps : game ? gameSteps : steps;
     if (!valid(n) || gameMode !== game || !video || tapping || !Number.isInteger(index) || index < 0 ||
-        index >= keys.length || !pad.keys[keys[index]] || !last || taps >= 56 || !Number.isInteger(row)) return false;
+        index >= keys.length || !pad.keys[keys[index]] || !last || taps >= (profile ? 500 : game ? 96 : 56) || !Number.isInteger(row)) return false;
     const select = keys[index] === "A";
-    const center = game && index >= 4 && index <= 7;
-    if (game) {
+    const center = game && !special && index >= 4 && index <= 7;
+    const next = special ? apex?.next(index, row, inOptions, currentTitle()) : undefined;
+    if (special) {
+      if (!next || !apex || selections || (index === 14 && !sawMenu)) return false;
+    } else if (profiles) {
+      if (row < 0 || row > 660 || (index === 0 && (taps !== 0 || row !== 0))) return false;
+      if (index === 6 && (profiles.settings || row < 290 || row > 520)) return false;
+      if (index === 7 && row !== 467) return false;
+      if (index >= 8 && index <= 10) {
+        if (!profiles.armed || profiles.remaining < 1 || profiles.prompt !== index-8 ||
+            row !== (index === 8 ? 510 : 518)) return false;
+      } else if (profiles.prompt && index !== 11) return false;
+    } else if (game) {
+      if (!apex?.canInspectGame || (select && (initialTitle === apexTitle || currentTitle() === apexTitle) && apex.phase !== "verified")) return false;
       if (index === 0 ? row !== 0 || (selections ? postGuide : guideSent || taps !== 0) : row < 85 || row > 660) return false;
       if ((!sawMenu && index === 8) || center !== inOptions || (select && (selections !== 0 || row < 130 || row > 625))) return false;
     } else if ((index === 0 && taps !== 0) || (select ? row < 85 || row > 680 || selections >= 2 : row !== 0)) return false;
     try {
       if (!await verified() || !valid(n) || !last || !video) return false;
-      const check = sample(video, false, undefined, game);
+      const check = sample(video, false, undefined, game, profile || special);
       if (!check || check.time < lastTime) return false;
       // Only this pre-press branch may ask the host for another observation.
       // A failed/unknown reply after pad.apply is never retried.
-      const same = center ? !!lastCenter && !!check.center && sameMenu(lastCenter, check.center, row, true) &&
+      const same = special ? sameApexFrame(proof,check.proof,index,row) : profile ? sameProfileFrame(proof,check.proof,index,row) : center ? !!lastCenter && !!check.center && sameMenu(lastCenter, check.center, row, true) &&
         sameMenu(lastCenter, check.center, 0, true) : sameMenu(last, check.pixels, row);
       if (performance.now() - stamp > 1350 || (index !== 0 && !same)) {
         last = undefined;
@@ -272,12 +337,22 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
       }
       last = undefined;
       tapping = true; taps++;
-      if (game) {
+      if (profiles) {
+        if (index === 6) profiles.settings = true;
+        if (index === 8 || index === 9) profiles.prompt++;
+        if (index === 10) { profiles.prompt = 0; profiles.remaining--; }
+        if (index === 11) profiles.prompt = 0;
+      }
+      if (special && apex && next) {
+        apex.phase = next;
+        if (index === 14) inOptions = false;
+        if (index === 19) { inOptions = false; guideSent = true; }
+      } else if (game) {
         if (index === 0) { if (selections) postGuide = true; else guideSent = true; }
         if (index === 1) inOptions = sawMenu = true;
         if (index === 5 || select) inOptions = false;
       }
-      if (select) selections++;
+      if (select && !special) selections++;
       if (!pad.apply({[keys[index]]: 1})) return false;
       // The native status heartbeat also completes the tap if Chromium
       // coalesces this short timer while the window is behind another app.
@@ -297,6 +372,22 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
     finally { if (active === n && tapping) { tapping = false; pad.release(); } }
   }
   return { begin: (n: number) => begin(n, false), beginGameQuit: (n: number) => begin(n, true),
+    beginApex: (n: number) => begin(n,true,3),
+    apexStep: (n: number, i: number, y: number) => step(n,i,y,true,false,true),
+    get activeGame() {
+      const title = currentTitle();
+      return title === apexTitle ? "apex" : title ? "other" : "none";
+    },
+    beginProfiles: async (n: number, mode: number) =>
+      (mode === 1 || mode === 2) && await begin(n,false,mode) === true ? id : undefined,
+    armProfiles: async (n: number, count: number) => {
+      if (!Number.isInteger(count) || count < 1 || count > 40 || !await validate(n) ||
+          !profiles?.write || profiles.armed || !last) return false;
+      profiles.armed = true; profiles.remaining = count;
+      last = proof = undefined;
+      return true;
+    },
+    profileStep: (n: number, i: number, y: number) => step(n,i,y,false,true),
     valid: validate, frame,
     step: (n: number, i: number, y: number) => step(n, i, y, false),
     gameStep: (n: number, i: number, y: number) => step(n, i, y, true),

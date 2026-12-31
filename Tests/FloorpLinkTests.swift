@@ -13,7 +13,8 @@ import Darwin
     static func client(_ folder: URL, _ mode: String) {
         let peer = mode == "wrong" ? getpid() : getppid()
         let isStop = mode.hasPrefix("stop")
-        let operation: FloorpLink.Operation = mode.hasPrefix("game") ? .gameQuit : mode.hasPrefix("shot") ? .screenshot :
+        let operation: FloorpLink.Operation = mode.hasPrefix("whitelist") ? .whitelist :
+            mode.hasPrefix("logout") ? .logout : mode.hasPrefix("game") ? .gameQuit : mode.hasPrefix("shot") ? .screenshot :
             mode.hasPrefix("upload") ? .upload : isStop ? .stop : .signIn
         let link = FloorpLink.connectToBot(folder,owner:peer,operation:operation)
         if ["wrong","malformed","extra","eof","stopExtra","stopSignIn","stopShort","shotExtra","uploadBad","gameStop","gameExtra"].contains(mode) {
@@ -25,10 +26,35 @@ import Darwin
             check(link.sendImage(large,result:CaptureResult(.copied)) == .rejected,"no image via text operation")
             return
         }
+        if operation == .whitelist || operation == .logout {
+            let domain="local.xsc.ipc."+UUID().uuidString
+            let defs=UserDefaults(suiteName:domain)!
+            defer { defs.removePersistentDomain(forName:domain) }
+            let store=ProfileStore(console:"AAAABBBBCCCC",defaults:defs)!
+            let tags=[XboxTag("Meadow#1101")!,XboxTag("Meadow#1102")!]
+            check(store.save([tags[1]]),"temporary fixture")
+            let proposal=ProfileReview(purpose:operation == .whitelist ? .whitelist : .logout,tags:tags,store:store)!
+            check(link.offerProfiles(proposal) && !link.offerProfiles(proposal),"single private review")
+            let end=ProcessInfo.processInfo.systemUptime+3
+            while ProcessInfo.processInfo.systemUptime<end {
+                if let reply=link.readProfileChoice(proposal) {
+                    switch reply {
+                    case .save(let ids):check(ids == [0,1],"both IDs");link.profilesFinished(.saved(ids.count))
+                    case .approve:link.profilesFinished(.removed(1))
+                    case .cancel:link.profilesFinished(.canceled)
+                    }
+                    return
+                }
+                usleep(2000)
+            }
+            check(false,"expected review reply")
+        }
         if operation == .gameQuit {
             switch mode {
             case "gameClosed":link.gameFinished(.closed)
             case "gameNone":link.gameFinished(.noneRunning)
+            case "gameApex":link.gameFinished(.apexClosed)
+            case "gameProtected":link.fail(.apexBlocked)
             case "gameAmbiguous":link.fail(.gameUnconfirmed)
             case "gameIdle":link.fail(.noStream)
             case "gameWrong":link.stopped(.stopped)
@@ -98,6 +124,8 @@ import Darwin
         try scenario(dir, operation:.screenshot)
         try scenario(dir, operation:.upload)
         try scenario(dir, operation:.gameQuit)
+        try scenario(dir, operation:.whitelist)
+        try scenario(dir, operation:.logout)
         print("PASS local companion: \(count) checks using disposable processes")
     }
     static func scenario(_ dir: URL, operation: FloorpLink.Operation) throws {
@@ -137,8 +165,13 @@ import Darwin
         ] : operation == .upload ? [
             ("uploadBad",""),("uploadBadData","ERR canceled\n"),("uploadOk","copied 1"),
             ("uploadFailed","failed 0"),("uploadUnknown","copied 1")
+        ] : operation == .whitelist ? [
+            ("whitelistSave","OK SAVED 2\n"),("whitelistWrong","ERR canceled\n")
+        ] : operation == .logout ? [
+            ("logoutApprove","OK REMOVED 1\n"),("logoutStale","ERR canceled\n"),("logoutInvalid","ERR canceled\n")
         ] : operation == .gameQuit ? [
             ("gameStop",""),("gameExtra",""),("gameClosed","OK GAME_CLOSED\n"),
+            ("gameApex","OK APEX_CLOSED\n"),("gameProtected","ERR apexBlocked\n"),
             ("gameNone","OK NO_RUNNING_GAME\n"),("gameAmbiguous","ERR gameUnconfirmed\n"),
             ("gameIdle","ERR noStream\n"),("gameWrong","ERR canceled\n"),("gameCode","ERR canceled\n")
         ] : operation == .stop ? [
@@ -172,6 +205,21 @@ import Darwin
                 if mode == "stopShort" { shutdown(conn,SHUT_WR) }
             }
             var data = [UInt8](repeating:0,count:32768)
+            if operation == .whitelist || operation == .logout {
+                var message=Data()
+                while message.last != 10 && message.count < 8200 {
+                    let n=recv(conn,&data,data.count,0);if n<=0 {break}
+                    message.append(contentsOf:data.prefix(n))
+                }
+                check(message.starts(with:Data("REVIEW ".utf8)), "private review")
+                let parsed=try JSONSerialization.jsonObject(with:Data(message.dropFirst(7))) as! [String:Any]
+                var reply:[String:Any] = ["nonce":mode=="logoutStale" ? "stale" : parsed["nonce"]!, "action":"approve"]
+                if mode=="whitelistSave" || mode=="logoutInvalid" {reply["action"]="save";reply["keep"]=[0,1]}
+                for b in try JSONSerialization.data(withJSONObject:reply)+Data([10]) {
+                    var byte=b
+                    _=Darwin.send(conn,&byte,1,0)
+                }
+            }
             var response = Data()
             while true {
                 let n = recv(conn,&data,data.count,0)

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import ProfileReview from "./ProfileReview";
 import { post, t, type Model } from "../native";
 import { GamepadContacts, type Surface } from "../lib/gamepadContacts";
 import { groups, groupSizes, layoutFor, type Group, type Point, type Positions, type Preferences } from "../lib/gamepadLayout";
@@ -21,6 +22,10 @@ type Props = {
   syncingCode?: boolean;
   accountStage?: Model["accountStage"];
   gameStage?: Model["gameStage"];
+  profileStage?: Model["profileStage"];
+  profileMode?: Model["profileMode"];
+  profileBot?: boolean;
+  profileReview?: Model["profileReview"];
   onLayout?: (layout: Positions) => void;
 };
 
@@ -36,12 +41,13 @@ function coordinates(e: PointerEvent<HTMLElement>, isStick: boolean): Point {
   };
 }
 
-export default function VirtualGamepad({ preferences, keys, preview, editing = false, resetId, onLayout, armed, capturing = 0, captureLimit = 3, notice, consoleStream, gameStage, accountStage, showingCode, syncingCode }: Props) {
+export default function VirtualGamepad({ preferences, keys, preview, editing = false, resetId, onLayout, armed, capturing = 0, captureLimit = 3, notice, consoleStream, profileStage, profileMode, profileBot, profileReview, gameStage, accountStage, showingCode, syncingCode }: Props) {
   const accountLabel = showingCode ? "dismiss_code" : syncingCode ? "code_progress" : accountStage ? "cancel" : "account";
   const root = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [view, setView] = useState(idle);
   const visible = preferences.virtual_gamepad_enabled || editing;
+  const openingApex = !!gameStage?.startsWith("apex_");
   const contacts = useMemo(() => new GamepadContacts(), []);
   const [dragged, setDragged] = useState<Positions>({});
   const drag = useRef<{ id: number; group: Group; dx: number; dy: number }>();
@@ -135,13 +141,13 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
 
   useEffect(() => {
     if (preview || !root.current) return;
-    const nodes = root.current.querySelectorAll<HTMLElement>(editing ? ".vg-group,.vg-tools" : "[data-pad],.vg-tools");
+    const nodes = root.current.querySelectorAll<HTMLElement>(profileReview ? ".vg-tools,.profile-review" : editing ? ".vg-group,.vg-tools" : "[data-pad],.vg-tools");
     const regions = Array.from(nodes, node => {
       const r = node.getBoundingClientRect();
       return [r.left, r.top, r.width, r.height];
     });
     post("regions", regions);
-  }, [size, preferences, preview, editing, visible, dragged, resetId]);
+  }, [size, preferences, preview, editing, visible, dragged, resetId, profileMode, profileReview, armed]);
 
   const mappedKey = (action: Action) => !available.current || !!available.current[action];
 
@@ -273,7 +279,7 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
     onClick={e => { e.preventDefault(); e.stopPropagation(); }}
     onDoubleClick={e => { e.preventDefault(); e.stopPropagation(); }}>
     {!editing && <div className="vg-tools" role="group" aria-label={t("tools")}>
-      <button type="button" tabIndex={-1} data-pad-tool="hide" title={t(visible ? "hide" : "show")}
+      <button type="button" tabIndex={-1} data-pad-tool="hide" disabled={!!profileMode} title={t(visible ? "hide" : "show")}
         aria-label={t(visible ? "hide" : "show")} onMouseDown={e => e.preventDefault()}
         onClick={() => { reset(); post("hide", generation.current); }}>
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
@@ -281,11 +287,11 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
             <><path d="M2 12Q12-3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/></>}
         </svg>
       </button>
-      <button type="button" tabIndex={-1} data-pad-tool="capture" disabled={preview || capturing >= captureLimit}
+      <button type="button" tabIndex={-1} data-pad-tool="capture" disabled={preview || !!profileMode || capturing >= captureLimit}
         aria-label={t("capture")} aria-busy={capturing > 0} data-pending={capturing}
         title={t(preview ? "live_only" : "capture_hint")} onMouseDown={e => e.preventDefault()}
         onPointerDown={e => {
-          if (preview || e.button !== 0 || capturing >= captureLimit) return;
+          if (preview || profileMode || e.button !== 0 || capturing >= captureLimit) return;
           e.preventDefault();
           post("capture", generation.current);
         }}
@@ -295,7 +301,7 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
         </svg>}
         {capturing > 0 ? <span role="status">{t("copying")}{capturing > 1 ? " " + capturing : ""}</span> : t("capture")}
       </button>
-      <button type="button" tabIndex={-1} data-pad-tool="account" disabled={preview || !consoleStream || !!gameStage || (syncingCode && !showingCode)}
+      <button type="button" tabIndex={-1} data-pad-tool="account" disabled={preview || !consoleStream || !!profileMode || !!gameStage || (syncingCode && !showingCode)}
         aria-label={t(accountLabel)} aria-busy={!!accountStage || !!syncingCode}
         title={t(preview || !consoleStream ? "home_only" : showingCode ? "dismiss_code" : syncingCode ? "code_progress" : accountStage ? "cancel_hint" : "account_hint")}
         onMouseDown={e => e.preventDefault()} onClick={() => {
@@ -312,21 +318,56 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
           </svg>}
         <span>{t(accountLabel)}</span>
       </button>
+      <button type="button" tabIndex={-1} data-pad-tool="apex"
+        disabled={preview || !consoleStream || !!profileMode || !!accountStage || !!showingCode || !!syncingCode ||
+          capturing > 0 || (!!gameStage && !openingApex)}
+        aria-label={openingApex ? t("cancel") : "APEX"} aria-busy={openingApex}
+        title={t(preview || !consoleStream ? "home_only" : openingApex ? "cancel_hint" : "apex_hint")}
+        onMouseDown={e => e.preventDefault()} onClick={() => {
+          if (preview || !consoleStream) return;
+          reset();
+          post(openingApex ? "cancelGameQuit" : "apex",generation.current);
+        }}>
+        {openingApex ? <span className="vg-sync" aria-hidden="true" /> :
+          <svg width="13" height="14" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 2.2a1 1 0 0 1 1.5-.87l9 5.8a1 1 0 0 1 0 1.74l-9 5.8A1 1 0 0 1 2 13.8z" fill="currentColor"/></svg>}
+        <span>{openingApex ? t("cancel") : "APEX"}</span>
+      </button>
       <button type="button" tabIndex={-1} data-pad-tool="gameQuit"
-        disabled={preview || !consoleStream || !!accountStage || showingCode || syncingCode || capturing > 0}
-        aria-label={t(gameStage ? "cancel" : "game_quit")} aria-busy={!!gameStage}
-        title={t(preview || !consoleStream ? "home_only" : gameStage ? "cancel_hint" : "game_quit_hint")}
+        disabled={preview || openingApex || !consoleStream || !!profileMode || !!accountStage || showingCode || syncingCode || capturing > 0}
+        aria-label={t(gameStage && !openingApex ? "cancel" : "game_quit")} aria-busy={!!gameStage && !openingApex}
+        title={t(preview || !consoleStream ? "home_only" : gameStage && !openingApex ? "cancel_hint" : "game_quit_hint")}
         onMouseDown={e => e.preventDefault()} onClick={() => {
           if (preview || !consoleStream) return;
           reset();
           post(gameStage ? "cancelGameQuit" : "gameQuit", generation.current);
         }}>
-        {gameStage ? <span className="vg-sync" aria-hidden="true" /> :
+        {gameStage && !openingApex ? <span className="vg-sync" aria-hidden="true" /> :
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M9 12h12m-5-5 5 5-5 5"/>
           </svg>}
-        <span>{t(gameStage ? "cancel" : "game_quit")}</span>
+        <span>{t(gameStage && !openingApex ? "cancel" : "game_quit")}</span>
       </button>
+      {(["whitelist","logout"] as const).map(mode => {
+        const busy = profileMode === mode;
+        const text = busy ? "cancel" : mode;
+        return <button key={mode} type="button" tabIndex={-1} data-pad-tool={mode}
+          disabled={preview || !consoleStream || !!accountStage || !!gameStage || !!showingCode || !!syncingCode ||
+            capturing > 0 || (!!profileMode && !busy)}
+          aria-label={t(text)} aria-busy={busy}
+          title={t(preview || !consoleStream ? "home_only" : busy ? "cancel_hint" : mode === "whitelist" ? "whitelist_hint" : "logout_hint")}
+          onMouseDown={e => e.preventDefault()} onClick={() => {
+            if (preview || !consoleStream) return;
+            reset();
+            post(busy ? "cancelProfiles" : mode, generation.current);
+          }}>
+          {busy ? <span className="vg-sync" aria-hidden="true"/> :
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              {mode === "whitelist" ? <path d="M12 2c3 2.2 6 3 9 3.7V12c0 4.7-4 8-9 10-5-2-9-5.3-9-10V5.7C6 5 9 4.2 12 2ZM8 12l3 3 5-6"/> :
+                <><circle cx="9" cy="7" r="4"/><path d="M2 21v-2c0-4 3.5-6 7-6 1.5 0 2.4.2 3.4.7M15.5 14.5l6 6m0-6-6 6"/></>}
+            </svg>}
+          <span>{t(text)}</span>
+        </button>;
+      })}
       <button type="button" tabIndex={-1} data-pad-tool="close" disabled={preview} data-armed={!!armed}
         title={t(preview ? "live_only" : "close_hint")} onMouseDown={e => e.preventDefault()}
         onClick={() => post("closeStream", generation.current)}>
@@ -336,11 +377,15 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
         {t(armed ? "confirm" : "close")}
       </button>
     </div>}
-    {!preview && !showingCode && (notice || armed || accountStage || gameStage) && <output className="vg-toast" role="status">{armed ? t("confirm_hint") : gameStage ? t(gameStage) : accountStage ? t(accountStage) : notice}</output>}
+    {!preview && profileReview && <ProfileReview key={profileReview.nonce} proposal={profileReview}/>}
+    {!preview && !showingCode && !profileReview && (notice || armed || accountStage || gameStage || profileStage) &&
+      <output className="vg-toast" role="status">{armed ? t("confirm_hint") :
+        profileStage ? t(profileBot && profileStage === "reviewingProfiles" ? "botReview" : profileStage) :
+        gameStage ? t(gameStage) : accountStage ? t(accountStage) : notice}</output>}
     {preview && !editing && <output className="vg-readout" data-active={!!readout}>
       {visible ? readout || t("pad_ready") : t("show_hint")}
     </output>}
-    {visible && size.width > 0 && size.height > 0 && groups.map(group => {
+    {visible && !profileReview && size.width > 0 && size.height > 0 && groups.map(group => {
       const { x, y } = layout.position(group);
       const [width, height] = groupSizes[group];
       return <div key={group} className="vg-group" data-group={group} {...dragHandlers(group)}

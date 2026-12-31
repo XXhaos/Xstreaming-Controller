@@ -189,7 +189,7 @@ final class GamepadPanel: NSPanel {
     func receive(_ values: Any?) {
         guard let boxes = values as? [[Double]], boxes.count < 64 else { return }
         regions = boxes.compactMap { b in
-            guard b.count == 4, b.allSatisfy({ $0.isFinite }), b[2] > 0, b[3] > 0, b[2] < 700, b[3] < 550 else { return nil }
+            guard b.count == 4, b.allSatisfy({ $0.isFinite }), b[2] > 0, b[3] > 0, b[2] < 900, b[3] < 550 else { return nil }
             return CGRect(x: b[0], y: b[1], width: b[2], height: b[3])
         }
         updateHover()

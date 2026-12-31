@@ -662,7 +662,7 @@ function withAccount(kernel="Web", query="?serverid=AAAABBBBCCCCDD") {
   globalThis.location=new URL("app://./zh/stream/"+query);
   const calls=[];
   s.win.XStreaming={send:async (...args)=>{ calls.push(args); return state; }};
-  let cb, ticket=0, decoded=0, pixels=new Uint8ClampedArray(140*240*4);
+  let cb, ticket=0, decoded=0, pixels=new Uint8ClampedArray(140*240*4), proof = new Uint8ClampedArray(320*180*4);
   const video={isConnected:true,readyState:4,videoWidth:1280,videoHeight:720,currentTime:1,
     srcObject:new MediaStream(),requestVideoFrameCallback(fn){cb=fn;return ++ticket},
     cancelVideoFrameCallback(id){if(ticket===id)cb=undefined}};
@@ -670,14 +670,83 @@ function withAccount(kernel="Web", query="?serverid=AAAABBBBCCCCDD") {
   s.holder.querySelectorAll=k=>k==="video"?[video]:[];
   s.doc.createElement=k=>{
     assert.equal(k,"canvas");
-    return {getContext:()=>({drawImage(){},getImageData:()=>({data:pixels.slice()})}),
+    return {getContext:()=>({drawImage(){},getImageData:(_x,_y,w)=>({data:(w===320?proof:pixels).slice()})}),
       toDataURL:t=>{assert.equal(t,"image/jpeg");return "data:image/jpeg;base64,QUJD"}};
   };
   const bridge=openStream();
-  return {...s,video,hook,state,calls,bridge,advance,pixels,stop(){
+  return {...s,video,hook,state,calls,bridge,advance,pixels,proof,stop(){
     bridge.dispose();globalThis.MediaStream=priorStream;
   }};
 }
+test("Profile scans cannot access login, quit or destructive operations even with an active console",async()=>{
+  for (const kernel of ["Web","Native"]) {
+    const s=withAccount(kernel), b=s.bridge;
+    try {
+      s.focus(false); s.doc.hidden=true;
+      assert.equal(await b.beginProfiles(1,0),undefined);
+      assert.equal(await b.beginProfiles(1,1),s.state.target.toUpperCase());
+      const step=async (i,y=0)=>{s.advance();b.status(false);assert.ok(b.accountFrame(1));return b.profileStep(1,i,y);};
+      assert.equal(await step(0),true);
+      assert.equal(await step(0),false);
+      assert.equal(await step(1,156),true);
+      assert.equal(await step(6,260),false);
+      assert.equal(await step(6,400),true);
+      assert.equal(await step(6,400),false);
+      assert.equal(await step(7,467),true);
+      assert.equal(await step(8,510),false);
+      assert.equal(await b.armProfiles(1,1),false);
+      assert.equal(await step(9,518),false);
+      assert.equal(await step(10,518),false);
+      assert.equal(await b.accountStep(1,4,400),false);
+      assert.equal(await b.gameStep(1,0,0),false);
+      b.endAccount(1);assert.equal(await b.beginProfiles(1,2),undefined);
+    } finally {s.stop()}
+  }
+});
+
+test("Removal needs explicit arming, exact steps and an unchanged prompt before each confirmation",async()=>{
+  for (const kernel of ["Web","Native"]) {
+    const s=withAccount(kernel), b=s.bridge;
+    try {
+      assert.equal(await b.beginProfiles(10,2),s.state.target.toUpperCase());
+      const frame=()=>{s.advance();b.status(false);assert.ok(b.accountFrame(10))};
+      const step=async(i,y=0)=>{frame();return b.profileStep(10,i,y)};
+      assert.equal(await b.armProfiles(10,1),false);
+      frame();assert.equal(await b.armProfiles(10,0),false);
+      assert.equal(await b.armProfiles(10,1),true);
+      assert.equal(await b.armProfiles(10,1),false);
+      assert.equal(await b.profileStep(10,8,510),false);
+      assert.equal(await step(10,518),false);
+      assert.equal(await step(8,510),true);
+      assert.equal(await step(8,510),false);
+      assert.equal(await step(4),false);
+      assert.equal(await step(10,518),false);
+      assert.equal(await step(9,518),true);
+      frame(); s.proof.fill(255);
+      assert.equal(await b.profileStep(10,10,518),"refresh");
+      assert.equal(await step(10,518),true);
+      assert.equal(await step(10,518),false);
+      assert.equal(await step(8,510),false);
+    } finally {s.stop()}
+  }
+});
+
+test("Changed consoles, untrusted modes and cloud streams never get profile privileges", async()=>{
+  for(const mode of [undefined,-1,3,"2",true]){
+    const s=withAccount();
+    try {assert.equal(await s.bridge.beginProfiles(1,mode),undefined)} finally {s.stop()}
+  }
+  const cloud=withAccount("Web","?serverid=xcloud_UNKNOWN");
+  try {assert.equal(await cloud.bridge.beginProfiles(1,2),undefined)} finally {cloud.stop()}
+  const s=withAccount(), b=s.bridge;
+  try {
+    assert.ok(await b.beginProfiles(10,2));s.advance();b.status(false);assert.ok(b.accountFrame(10));
+    s.state.target="123456789ABC";
+    assert.equal(await b.armProfiles(10,1),false);
+    assert.equal(await b.profileStep(10,8,510),false);
+  } finally {s.stop()}
+});
+
 test("A game task never grants account actions, requires a current menu, and can confirm only once", async()=>{
   for(const kernel of ["Web","Native"]){
     const s=withAccount(kernel),b=s.bridge;
@@ -733,6 +802,93 @@ test("A replacement stream, game switch, or manual input revokes game actions",a
   }
   const s=withAccount("Web","?serverid=xcloud_GAME123");
   try {assert.equal(await s.bridge.beginGameQuit(1),false)} finally {s.stop()}
+});
+
+test("APEX launch takes the mapped recent or library route, without granting quit or account actions",async()=>{
+  for (const kernel of ["Web","Native"]) for (const library of [false,true]) {
+    const s=withAccount(kernel), b=s.bridge;
+    try {
+      s.win._xboxTitleId=0;
+      assert.equal(await b.beginApex(1),true);
+      const frame=()=>{s.advance();b.status(false);assert.ok(b.accountFrame(1))};
+      const act=async(i,y)=>{frame();return await b.apexStep(1,i,y)};
+      frame();
+      assert.equal(await b.gameStep(1,1,398),false);
+      assert.equal(await b.accountStep(1,4,398),false);
+      assert.equal(await b.profileStep(1,8,510),false);
+      assert.equal(await act(5,398),false);
+      assert.equal(await act(18,360),false);
+      assert.equal(await act(13,613),false);
+      const route=library ? [[0,0],[1,157],[6,229],[7,94],[8,146],[9,270],[12,270],[13,613]] :
+                            [[0,0],[1,157],[3,398],[4,289],[5,398]];
+      for(const [i,y] of route)assert.equal(await act(i,y),true);
+      s.win._xboxTitleId=175227487;
+      assert.equal(b.status(false).activeGame,"apex");
+      assert.equal(await act(5,398),false,"no second tile press after launch");
+      assert.equal(await act(18,360),false);
+      assert.equal(await b.gameStep(1,4,457),false);
+      b.endAccount(1);
+    } finally {s.stop()}
+  }
+});
+
+test("APEX exit requires a fresh frame at each stage and consumes one sign-out and one console quit",async()=>{
+  for(const kernel of ["Web","Native"]) {
+    const s=withAccount(kernel), b=s.bridge;
+    try {
+      s.focus(false);s.doc.hidden=true;s.win._xboxTitleId=175227487;
+      assert.equal(await b.beginGameQuit(1),true);
+      const frame=()=>{s.advance();b.status(false);assert.ok(b.accountFrame(1))};
+      const act=async(i,y)=>{frame();return await b.apexStep(1,i,y)};
+      const game=async(i,y)=>{frame();return await b.gameStep(1,i,y)};
+      assert.equal(await act(14,265),false,"no back from an unseen menu");
+      assert.equal(await game(1,398),true);
+      assert.equal(await game(4,457),false,"no direct quit before sign-out");
+      assert.equal(await act(14,265),true);
+      assert.equal(await act(16,0),false);
+      assert.equal(await act(15,398),true);
+      assert.equal(await act(16,0),true);
+      assert.equal(await act(18,360),false,"no confirmation before View");
+      assert.equal(await act(17,0),true);
+      assert.equal(await act(18,0),false);
+      frame();s.proof.fill(228);
+      assert.equal(await b.apexStep(1,18,360),"refresh","a changed dialog is re-read");
+      assert.equal(await b.apexStep(1,18,360),false);
+      assert.equal(await act(18,360),true);
+      assert.equal(await act(18,360),false);
+      assert.equal(await game(1,398),false);
+      assert.equal(await act(19,0),true);
+      assert.equal(await game(1,398),true);
+      assert.equal(await game(4,457),true);
+      s.win._xboxTitleId=0;
+      assert.equal(await game(1,398),true);
+      assert.equal(await game(4,457),false);
+      assert.equal(await act(14,265),false);
+      assert.equal(await game(5,289),true);
+      b.endAccount(1);
+      assert.equal(await b.apexStep(1,18,360),false);
+    } finally {s.stop()}
+  }
+});
+
+test("APEX refuses cloud, replacement games and stale observations",async()=>{
+  for(const opts of ["cloud","other","changed","takeover","source"]) {
+    const s=withAccount("Web",opts==="cloud"?"?serverid=xcloud_GAME":undefined);
+    try {
+      s.win._xboxTitleId=opts==="other"?77:0;
+      const b=s.bridge;
+      if(opts==="cloud" || opts==="other"){
+        assert.equal(await b.beginApex(3),false);
+        continue;
+      }
+      assert.equal(await b.beginApex(3),true);
+      s.advance();assert.ok(b.accountFrame(3));
+      if(opts==="changed")s.win._xboxTitleId=77;
+      if(opts==="takeover")for(const fn of s.listeners.pointerdown)fn({isTrusted:true});
+      if(opts==="source")s.video.srcObject=null;
+      assert.equal(await b.apexStep(3,3,398),false);
+    } finally {s.stop()}
+  }
 });
 
 function withShot(query="?serverid=AAAABBBBCCCCDD") {

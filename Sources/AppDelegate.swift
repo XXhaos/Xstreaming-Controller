@@ -33,6 +33,13 @@ import WebKit
     private var accountGeneration = 0
     // Login and Quit share an exclusive navigation task and serial number.
     private var gameStage: String?
+    private var launchingApex: Bool { gameStage?.hasPrefix("apex_") == true }
+    private var checkingProfiles = false
+    private var profileMode: ProfilePurpose?
+    private var profileStage: ProfileNavigator.Stage?
+    private var profileCaller: FloorpLink?
+    private var profileReview: ProfileReview?
+    private var profileChoice: ProfileReview.Choice?
     private var checkingGame = false
     private var gameCaller: FloorpLink?
     private var floorp: FloorpLink? { didSet { updateAccountIndicator() } }
@@ -118,7 +125,7 @@ import WebKit
                 guard let self else { return }
                 if let caller = self.floorp, !caller.alive { self.endFloorp(.interrupted) }
                 #if !QA
-                if self.link != nil { self.checkGameQuit(); self.checkOwnerScreenshot() }
+                if self.link != nil { self.checkGameQuit(); self.checkProfiles(); self.checkOwnerScreenshot() }
                 if let game=self.gameCaller, !game.alive { self.cancelGameQuit() }
                 #endif
                 guard self.lastHold > 0,
@@ -176,6 +183,7 @@ import WebKit
             return
         }
         checkGameQuit()
+        checkProfiles()
         checkOwnerScreenshot()
         checkSignIn()
     }
@@ -204,6 +212,119 @@ import WebKit
         }
     }
 
+    // The account management paths are passive until an already active,
+    // verified Remote Play session belongs to this controller.
+    private func checkProfiles() {
+        guard !ending, !checkingProfiles, profileCaller == nil, !checkingStop, stopCaller == nil else { return }
+        let op: FloorpLink.Operation
+        if FloorpLink.ticketPending(operation:.whitelist) { op = .whitelist }
+        else if FloorpLink.ticketPending(operation:.logout) { op = .logout }
+        else { return }
+        checkingProfiles = true
+        let original = link
+        let generation = original?.sessionGeneration
+        let playing = original?.info.ownerCanCapture == true
+        Task { @MainActor [weak self] in
+            let caller = await Task.detached(priority:.userInitiated) { FloorpLink.take(op) }.value
+            guard let self else { return }
+            self.checkingProfiles = false
+            guard let caller, caller.alive, !self.ending else { return }
+            guard playing, let original, self.link === original, generation == original.sessionGeneration,
+                  original.info.ownerCanCapture else { caller.fail(.noStream); return }
+            guard original.info.console else { caller.fail(.cloud); return }
+            guard !self.confirmation.armed else { caller.fail(.busy); return }
+            self.startProfiles(op == .logout ? .logout : .whitelist, active:original, caller:caller)
+        }
+    }
+
+    private func startProfiles(_ mode: ProfilePurpose, active: StreamLink, caller: FloorpLink?) {
+        guard !ending, !checkingStop, !reconnecting, stopCaller == nil, !accountRunning, floorp == nil,
+              !panel.showingCode, !screenshots.busy, pendingShots == 0, lastHold == 0 else {
+            if let caller { caller.fail(.busy) }
+            else { notify(local("请先结束当前操作。","Finish the current operation first.")) }
+            return
+        }
+        guard active.info.canNavigate else {
+            caller?.fail(.noStream)
+            notify(local(ProfileResult.noStream.messages.0,ProfileResult.noStream.messages.1))
+            return
+        }
+        confirmation.cancel()
+        clearNotice()
+        accountID += 1
+        let id=accountID, generation=active.sessionGeneration
+        accountGeneration=generation
+        profileCaller=caller
+        profileMode=mode
+        profileStage = .openingSettings
+        updatePages()
+        accountTask = Task { @MainActor [weak self, weak active] in
+            guard let active else { return }
+            let nav=ProfileNavigator(active,id:id,generation:generation,permitted:{ [weak self] in
+                guard let self, self.accountID == id, self.link === active, !self.ending, self.stopCaller == nil,
+                      self.profileCaller === caller else { return false }
+                return caller?.alive ?? true
+            },progress:{ [weak self] stage in
+                guard let self, self.accountID == id else { return }
+                self.profileStage=stage
+                self.updatePages()
+            })
+            let warm = await AccountShortcut.prepare().value
+            guard let self, self.accountID == id, !Task.isCancelled else { return }
+            let result: ProfileResult
+            if !warm { result = .menu }
+            else {
+                result = await nav.run(mode) { [weak self] review in
+                    guard let self, self.accountID == id else { return .cancel }
+                    return await self.reviewProfiles(review, nav:nav, id:id, caller:caller)
+                }
+            }
+            guard !self.ending, self.accountID == id, self.link === active, !Task.isCancelled else { return }
+            self.profileCaller=nil
+            self.profileMode=nil
+            self.profileStage=nil
+            self.profileReview=nil
+            self.profileChoice=nil
+            self.accountTask=nil
+            caller?.profilesFinished(result)
+            self.notify(self.local(result.messages.0,result.messages.1),duration:7)
+        }
+    }
+
+    private func reviewProfiles(_ review: ProfileReview, nav: ProfileNavigator, id: Int, caller: FloorpLink?) async -> ProfileReview.Choice {
+        if let caller {
+            guard caller.offerProfiles(review) else { return .cancel }
+        } else {
+            profileReview=review
+            profileChoice=nil
+            updatePages()
+        }
+        defer {
+            if accountID == id { profileReview=nil;profileChoice=nil;updatePages() }
+        }
+        let expires=now+180
+        var nextCheck=now
+        while now < expires && !Task.isCancelled && accountID == id {
+            if let caller {
+                if let reply=caller.readProfileChoice(review) { return reply }
+            } else if let profileChoice { return profileChoice }
+            if now >= nextCheck {
+                guard await nav.valid() else { return .cancel }
+                nextCheck=now+0.5
+            }
+            try? await Task.sleep(nanoseconds:80_000_000)
+        }
+        return .cancel
+    }
+
+    @objc private func cancelProfiles() {
+        guard profileMode != nil else { return }
+        let removing=profileStage == .removingProfiles
+        stopAccount()
+        notify(removing ? local("已停止后续操作，已提交的移除无法撤回。请核对主机。","Stopped. Check the console for previously submitted removals.") :
+            local("已停止账号操作。","Profile operation stopped."))
+    }
+
     // Bind a /quit request to the session that already exists before the
     // local peer is authenticated. There is deliberately no launch path.
     private func checkGameQuit() {
@@ -225,6 +346,44 @@ import WebKit
             guard original.info.console else { caller.fail(.cloud); return }
             guard !self.confirmation.armed else { caller.fail(.busy); return }
             self.startGameQuit(original, caller: caller)
+        }
+    }
+
+    private func startApex(_ active: StreamLink) {
+        guard !ending, !reconnecting, !checkingStop, stopCaller == nil, floorp == nil,
+              !accountRunning, lastHold == 0, !screenshots.busy, pendingShots == 0,
+              !panel.showingCode, active.info.canNavigate else {
+            notify(local("请先结束当前操作，并确认主机已连接。","Finish the current operation and check the console connection."))
+            return
+        }
+        confirmation.cancel()
+        clearNotice()
+        accountID+=1
+        let id=accountID, generation=active.sessionGeneration
+        accountGeneration=generation
+        gameStage="apex_finding"
+        updatePages()
+        accountTask=Task { @MainActor [weak self,weak active] in
+            guard let active else {return}
+            let navigator=ApexNavigator(active,id:id,generation:generation,permitted:{ [weak self] in
+                guard let self else {return false}
+                return self.accountID==id && self.link === active && !self.ending && self.stopCaller == nil
+            })
+            let warmed=await AccountShortcut.prepare().value
+            guard let self,self.accountID==id,!Task.isCancelled else{return}
+            let result:ApexResult
+            if !warmed {result = .menu}
+            else {
+                result=await navigator.launch { [weak self] stage in
+                    guard let self,self.accountID==id else{return}
+                    self.gameStage=stage
+                    self.updatePages()
+                }
+            }
+            guard self.accountID==id, self.link === active, !self.ending,!Task.isCancelled else{return}
+            self.gameStage=nil
+            self.accountTask=nil
+            self.notify(self.local(result.messages.0,result.messages.1),duration:6)
         }
     }
 
@@ -267,12 +426,18 @@ import WebKit
                     guard let self, self.accountID == id, committed else { return }
                     self.gameStage = "checking_exit"
                     self.updatePages()
+                },apexProgress:{ [weak self] signingOut in
+                    guard let self,self.accountID==id else{return}
+                    self.gameStage=signingOut ? "signing_out_apex" : "rechecking_apex"
+                    self.updatePages()
                 })
             guard let self, !self.ending, self.accountID == id, self.link === active, !Task.isCancelled else { return }
             self.gameCaller = nil
             self.gameStage = nil
             self.accountTask = nil
             switch result {
+            case .apexClosed: caller?.gameFinished(.apexClosed)
+            case .apexBlocked: caller?.fail(.apexBlocked)
             case .quit: caller?.gameFinished(.closed)
             case .noGame: caller?.gameFinished(.noneRunning)
             case .unconfirmed: caller?.fail(.gameUnconfirmed)
@@ -288,6 +453,11 @@ import WebKit
 
     @objc private func cancelGameQuit() {
         guard gameStage != nil else { return }
+        if launchingApex {
+            stopAccount()
+            notify(local("已停止后续启动操作。","Stopped further launch actions."))
+            return
+        }
         let result: GameQuitResult = gameStage == "checking_exit" ? .unconfirmed : .interrupted
         stopAccount()
         notify(local(result.messages.0, result.messages.1))
@@ -335,6 +505,7 @@ import WebKit
             return
         }
         guard active.info.phase != "stopping" else { caller.fail(.busy); return }
+        if profileMode != nil { stopAccount() }
         stopCaller = caller
         clearNotice()
         releaseAll()
@@ -435,13 +606,17 @@ import WebKit
         ["preferences": preferences.json, "phase": info.phase, "keys": info.keys,
          "native": info.native, "resetId": resetId, "lang": lang,
          "console": info.console, "gameStage": gameStage ?? "", "accountStage": accountStage?.rawValue ?? "", "showingCode": panel?.showingCode == true,
-         "syncingCode": screenshots.syncingCode,
+         "profileMode":profileMode?.rawValue ?? "", "profileStage":profileStage?.rawValue ?? "",
+         "profileBot":profileCaller != nil, "syncingCode": screenshots.syncingCode,
          "armed": confirmation.armed, "capturing": pendingShots, "captureLimit": CaptureCoordinator.capacity, "notice": notice]
     }
 
     private func updatePages() {
-        let current = model()
+        var current = model()
         settingsPage?.update(current)
+        if let review=profileReview, profileCaller == nil, link?.foreground == true {
+            current["profileReview"]=review.json
+        }
         padPage?.update(current)
         updateOverlay()
     }
@@ -499,10 +674,25 @@ import WebKit
             if confirmation.armed { confirmation.cancel(); padPage.update(model()) }
             lastHold = ProcessInfo.processInfo.systemUptime
             link?.send(state)
-        case "hide", "capture", "closeStream", "gameQuit", "cancelGameQuit", "addAccount", "cancelAccount", "dismissCode":
+        case "profileChoice":
+            guard let review=profileReview, profileCaller == nil, profileChoice == nil,
+                  let data=data as? JSONObject, panel.isVisible, link?.foreground == true, info.canNavigate,
+                  !ending, let choice=review.choice(data) else { return }
+            profileChoice=choice
+        case "whitelist", "logout", "cancelProfiles":
+            guard let id=data as? Int, id == resetId, panel.isVisible, let link, link.foreground,
+                  info.toolsAvailable, info.console, !ending else { return }
+            if type == "cancelProfiles" { cancelProfiles() }
+            else { startProfiles(type == "logout" ? .logout : .whitelist, active:link, caller:nil) }
+        case "hide", "capture", "closeStream", "apex", "gameQuit", "cancelGameQuit", "addAccount", "cancelAccount", "dismissCode":
             guard let id = data as? Int, id == resetId, panel.isVisible,
                   let link, link.foreground, info.toolsAvailable, !ending else { return }
+            if profileMode != nil && type != "closeStream" { return }
             if type == "cancelGameQuit" { cancelGameQuit(); return }
+            if type == "apex" {
+                if info.console && gameStage == nil { startApex(link) }
+                return
+            }
             if type == "gameQuit" {
                 if info.console && gameStage == nil {startGameQuit(link,caller:nil)}
                 return
@@ -552,6 +742,12 @@ import WebKit
         gameCaller?.fail(gameStage=="checking_exit" ? .gameUnconfirmed : .interrupted)
         gameCaller=nil
         gameStage=nil
+        profileCaller?.fail(.interrupted)
+        profileCaller=nil
+        profileReview=nil
+        profileChoice=nil
+        profileMode=nil
+        profileStage=nil
         link?.endAccount(accountID,accountGeneration)
         deliveryID = nil
         accountTask = nil
@@ -786,9 +982,9 @@ import WebKit
         let bot: String
         switch result.telegram {
         case .localOnly: bot = ""
-        case .sent: bot = local("Telegram 原图已发送。", "Original sent to Telegram. ")
+        case .sent: bot = local("Telegram 照片已发送。", "Photo sent to Telegram. ")
         case .offline: bot = local("未连接配对的 Bot，原图未发送。", "Paired bot unavailable. Image not sent. ")
-        case .rejected: bot = local("Telegram 原图未发送。", "Telegram image not sent. ")
+        case .rejected: bot = local("Telegram 照片未发送。", "Telegram image not sent. ")
         case .unconfirmed: bot = local("未收到 Telegram 发送回执，请查看私聊。", "Telegram receipt unconfirmed. Check your chat. ")
         }
         return bot + text + (result.restored ? "" : local(" 请检查原输入法是否已恢复。", " Check your input source."))
@@ -991,7 +1187,7 @@ import WebKit
 
     private func updateAccountIndicator() {
         let busy = accountRunning || floorp != nil
-        status?.button?.title = gameStage != nil ? local(" 退出游戏…"," Quit game…") : busy ? local(" 登录码…", " Sign-in…") : ""
+        status?.button?.title = profileMode != nil ? local(" 账号…"," Profiles…") : launchingApex ? " APEX…" : gameStage != nil ? local(" 退出游戏…"," Quit game…") : busy ? local(" 登录码…", " Sign-in…") : ""
         if busy, accountActivity == nil {
             accountActivity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
                                                                     reason: "User-requested Xbox navigation")
@@ -1027,8 +1223,11 @@ import WebKit
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        if gameStage != nil {
-            menu.addItem(item(local("停止退出游戏操作","Cancel game navigation"), #selector(cancelGameQuit)))
+        if profileMode != nil {
+            menu.addItem(item(local("停止账号操作","Cancel profile management"), #selector(cancelProfiles)))
+            menu.addItem(.separator())
+        } else if gameStage != nil {
+            menu.addItem(item(launchingApex ? local("停止打开 Apex","Stop opening Apex") : local("停止退出游戏操作","Cancel game navigation"), #selector(cancelGameQuit)))
             menu.addItem(.separator())
         } else if accountRunning || floorp != nil {
             menu.addItem(item(local("停止获取登录码", "Stop sign-in request"), #selector(cancelSignIn)))

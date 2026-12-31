@@ -11,6 +11,8 @@ struct StreamInfo: Equatable {
     // The renderer may still have a verified, usable console player while
     // the interactive overlay is paused. This never grants manual input.
     var accountReady = false
+    enum ActiveGame: String { case none, apex, other }
+    var activeGame: ActiveGame = .none
     var ready: Bool { phase == "ready" }
     var toolsAvailable: Bool { ready || phase == "unmapped" }
     var ownerCanCapture: Bool {
@@ -172,7 +174,8 @@ final class StreamLink {
                 let ownerStop = StreamInfo.OwnerStop(rawValue: status["ownerStop"] as? String ?? "") ?? .blocked
                 self.publish(StreamInfo(phase: state, frame: box, keys: keys.filter { InputFilter.all.contains($0.key) },
                                         native: status["native"] as? Bool ?? false, console: status["console"] as? Bool ?? false,
-                                        ownerStop: ownerStop, accountReady: status["accountReady"] as? Bool == true))
+                                        ownerStop: ownerStop, accountReady: status["accountReady"] as? Bool == true,
+                                        activeGame: StreamInfo.ActiveGame(rawValue: status["activeGame"] as? String ?? "") ?? .none))
             }
         } else if let session {
             probe(session: session, pass: pass)
@@ -312,8 +315,13 @@ final class StreamLink {
         case "ownerCapture": handler = "function(id){return this.capture(id,true)}"
         case "nextFramePart": handler = "function(id){return this.nextFramePart(id)}"
         case "forgetFrame": handler = "function(id){this.forgetFrame(id)}"
+        case "beginApex": handler = "function(id){return this.beginApex(id)}"
+        case "apexStep": handler = "function(id,key,y){return this.apexStep(id,key,y)}"
         case "beginGameQuit": handler = "function(id){return this.beginGameQuit(id)}"
         case "gameStep": handler = "function(id,key,y){return this.gameStep(id,key,y)}"
+        case "beginProfiles": handler = "function(id,mode){return this.beginProfiles(id,mode)}"
+        case "armProfiles": handler = "function(id,count){return this.armProfiles(id,count)}"
+        case "profileStep": handler = "function(id,key,y){return this.profileStep(id,key,y)}"
         case "beginAccount": handler = "function(id){return this.beginAccount(id)}"
         case "accountValid": handler = "function(id){return this.accountValid(id)}"
         case "accountFrame": handler = "function(id){return this.accountFrame(id)}"
@@ -326,7 +334,7 @@ final class StreamLink {
         }
         var params: JSONObject = ["objectId": object, "functionDeclaration": handler,
                                   "returnByValue": true, "silent": true]
-        if ["capture", "ownerCapture", "beginAccount", "accountStep", "beginGameQuit", "gameStep", "accountValid"].contains(name) { params["awaitPromise"] = true }
+        if ["capture", "ownerCapture", "beginAccount", "accountStep", "beginGameQuit", "gameStep", "beginApex", "apexStep", "beginProfiles", "armProfiles", "profileStep", "accountValid"].contains(name) { params["awaitPromise"] = true }
         if let frameID { params["arguments"] = [["value": frameID]] }
         if let frameID, let step { params["arguments"] = [["value": frameID], ["value": step], ["value": row]] }
         if let data { params["arguments"] = [["value": data]] }
@@ -410,6 +418,18 @@ final class StreamLink {
         return reply as? Bool == true ? .sent : .stopped
     }
 
+    @MainActor func beginApex(_ id: Int, _ generation: Int) async -> Bool {
+        await accountCall("beginApex",id:id,generation:generation) as? Bool == true
+    }
+
+    @MainActor func apexStep(_ step: ApexStep, _ id: Int, _ generation: Int, row: Int) async -> StepResult {
+        guard (0...660).contains(row) else { return .stopped }
+        if step == .guide && now - attachedAt < 1.25 { return .refresh }
+        let reply = await accountCall("apexStep",id:id,generation:generation,step:step.rawValue,row:row)
+        if reply as? String == "refresh" { return .refresh }
+        return reply as? Bool == true ? .sent : .stopped
+    }
+
     @MainActor func beginGameQuit(_ id: Int, _ generation: Int) async -> Bool {
         // Never wait for a future connection, pick a console or start a player.
         await accountCall("beginGameQuit", id: id, generation: generation) as? Bool == true
@@ -419,6 +439,23 @@ final class StreamLink {
         guard step == .guide ? row == 0 : (85...660).contains(row) else { return .stopped }
         if step == .guide && now - attachedAt < 1.25 { return .refresh }
         let answer = await accountCall("gameStep", id: id, generation: generation, step: step.rawValue, row: row)
+        if answer as? String == "refresh" { return .refresh }
+        return answer as? Bool == true ? .sent : .stopped
+    }
+
+    @MainActor func beginProfiles(_ id: Int, _ generation: Int, write: Bool) async -> String? {
+        await accountCall("beginProfiles", id:id, generation:generation, step:write ? 2 : 1) as? String
+    }
+
+    @MainActor func armProfiles(_ id: Int, _ generation: Int, count: Int) async -> Bool {
+        guard (1...40).contains(count) else { return false }
+        return await accountCall("armProfiles", id:id, generation:generation, step:count) as? Bool == true
+    }
+
+    @MainActor func profileStep(_ step: ProfileStep, _ id: Int, _ generation: Int, row: Int) async -> StepResult {
+        guard (0...660).contains(row) else { return .stopped }
+        if step == .guide && now - attachedAt < 1.25 { return .refresh }
+        let answer = await accountCall("profileStep", id:id, generation:generation, step:step.rawValue, row:row)
         if answer as? String == "refresh" { return .refresh }
         return answer as? Bool == true ? .sent : .stopped
     }

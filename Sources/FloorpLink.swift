@@ -7,7 +7,7 @@ import Darwin
 /// No code, token, address or game information is put in a file or argv.
 final class FloorpLink: @unchecked Sendable {
     enum Operation {
-        case signIn, stop, screenshot, upload, gameQuit
+        case signIn, stop, screenshot, upload, gameQuit, whitelist, logout
         var filename: String {
             switch self {
             case .signIn: return "request.sock"
@@ -15,6 +15,8 @@ final class FloorpLink: @unchecked Sendable {
             case .screenshot: return "screenshot.sock"
             case .upload: return "upload.sock"
             case .gameQuit: return "quit.sock"
+            case .whitelist: return "whitelist.sock"
+            case .logout: return "logout.sock"
             }
         }
         var frame: String {
@@ -24,14 +26,16 @@ final class FloorpLink: @unchecked Sendable {
             case .screenshot: return "XSC1 SCREENSHOT\n"
             case .upload: return "XSC1 UPLOAD\n"
             case .gameQuit: return "XSC1 QUITGAME\n"
+            case .whitelist: return "XSC1 WHITELIST\n"
+            case .logout: return "XSC1 LOGOUT\n"
             }
         }
     }
-    enum GameReply: String { case closed = "GAME_CLOSED", noneRunning = "NO_RUNNING_GAME" }
+    enum GameReply: String { case closed = "GAME_CLOSED", noneRunning = "NO_RUNNING_GAME", apexClosed = "APEX_CLOSED" }
     enum StopReply: String { case stopped = "STOPPED", quit = "QUIT", idle = "IDLE" }
     enum Failure: String {
         case busy, missing, external, launch, selectConsole, cloud, timeout, mapping, connection
-        case interrupted, menu, login, restriction, vision, transfer, restore, video, canceled, disconnect, noStream, gameUnconfirmed
+        case interrupted, menu, login, restriction, vision, transfer, restore, video, canceled, disconnect, noStream, gameUnconfirmed, apexBlocked
     }
     let operation: Operation
     private var fd: Int32
@@ -39,7 +43,7 @@ final class FloorpLink: @unchecked Sendable {
     private init(_ fd: Int32, operation: Operation) {
         self.fd = fd
         self.operation = operation
-        deadline = ProcessInfo.processInfo.systemUptime + (operation == .stop ? 43 : operation == .signIn ? 192 : 80)
+        deadline = ProcessInfo.processInfo.systemUptime + (operation == .stop ? 43 : operation == .signIn ? 192 : (operation == .whitelist || operation == .logout) ? 435 : operation == .gameQuit ? 182 : 80)
     }
     deinit { if fd >= 0 { Darwin.close(fd) } }
 
@@ -131,11 +135,61 @@ final class FloorpLink: @unchecked Sendable {
         transferred = true
         return client.alive ? client : nil
     }
-    // No second command or cancellation payload. Closing the socket cancels.
+    // One in-memory review on an authenticated profile socket. Its response
+    // cannot carry account names, keys or indices outside this exact proposal.
+    private var waitingForProfile = false
+    private var sentReview = false
+    private var profileBytes = Data()
+    func offerProfiles(_ proposal: ProfileReview) -> Bool {
+        guard !sentReview, alive, operation == (proposal.purpose == .whitelist ? .whitelist : .logout),
+              let body = try? JSONSerialization.data(withJSONObject:proposal.json), body.count <= 8192 else { return false }
+        var bytes = Data("REVIEW ".utf8)
+        bytes.append(body); bytes.append(10)
+        sentReview = true
+        waitingForProfile = bytes.withUnsafeBytes { Darwin.send(fd,$0.baseAddress,$0.count,MSG_DONTWAIT) == $0.count }
+        return waitingForProfile
+    }
+
+    func readProfileChoice(_ proposal: ProfileReview) -> ProfileReview.Choice? {
+        guard waitingForProfile, fd >= 0, ProcessInfo.processInfo.systemUptime < deadline else { return .cancel }
+        var bytes = [UInt8](repeating:0,count:513)
+        let n = recv(fd,&bytes,bytes.count,MSG_DONTWAIT)
+        if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) { return nil }
+        guard n > 0, profileBytes.count+n <= 512 else { return .cancel }
+        profileBytes.append(contentsOf:bytes.prefix(n))
+        guard let end = profileBytes.firstIndex(of:10) else { return nil }
+        waitingForProfile = false
+        defer { profileBytes.removeAll() }
+        guard end == profileBytes.count-1, alive,
+              let reply = try? JSONSerialization.jsonObject(with:profileBytes) as? [String:Any]
+        else { return .cancel }
+        return proposal.choice(reply) ?? .cancel
+    }
+
+    func profilesFinished(_ result: ProfileResult) {
+        guard operation == .whitelist || operation == .logout else { fail(.canceled); return }
+        switch result {
+        case .saved(let n) where operation == .whitelist: finish("OK SAVED \(n)\n")
+        case .removed(let n) where operation == .logout: finish("OK REMOVED \(n)\n")
+        case .incomplete(let n) where operation == .logout: finish("ERR INCOMPLETE \(n)\n")
+        case .allProtected where operation == .logout: finish("OK PROTECTED\n")
+        case .noStream: fail(.noStream)
+        case .mapping: fail(.mapping)
+        case .reviewFirst: finish("ERR REVIEW_FIRST\n")
+        case .changed: finish("ERR CHANGED\n")
+        case .storage: finish("ERR STORE\n")
+        case .menu: fail(.menu)
+        case .timeout: fail(.timeout)
+        default: fail(.canceled)
+        }
+    }
+
+    // Except during review, any further data invalidates a one-shot request.
     var alive: Bool {
         guard fd >= 0, ProcessInfo.processInfo.systemUptime < deadline else { return false }
         var byte: UInt8 = 0
-        return recv(fd,&byte,1,MSG_PEEK | MSG_DONTWAIT) < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)
+        let n = recv(fd,&byte,1,MSG_PEEK | MSG_DONTWAIT)
+        return (waitingForProfile && n > 0) || (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
     }
     func fail(_ reason: Failure) { finish("ERR " + reason.rawValue + "\n") }
     func gameFinished(_ status: GameReply) {

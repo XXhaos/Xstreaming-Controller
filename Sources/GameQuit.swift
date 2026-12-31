@@ -1,13 +1,15 @@
 import Foundation
 
 enum GameQuitResult: Equatable {
-    case quit, noGame, noStream, mapping, menu, interrupted, unconfirmed
+    case quit, noGame, noStream, mapping, menu, interrupted, unconfirmed, apexBlocked, apexClosed
     var messages: (String, String) {
         switch self {
+        case .apexBlocked: return ("未确认 Apex 已登出，已保留游戏。请先回到大厅或标题页。", "Could not verify Apex sign-out. Return to the lobby or title screen and try again.")
+        case .apexClosed: return ("已确认 Apex 在登录前页面，游戏已退出，串流已保留。","Apex sign-out verified. Game closed. Streaming continues.")
         case .quit: return ("游戏已退出，串流已保留。", "Game closed. Streaming continues.")
         case .noGame: return ("未发现可退出的运行中游戏。", "No running game with a Quit option was found.")
         case .noStream: return ("需要已连接的 Xbox 主机串流。", "An active Xbox console stream is required.")
-        case .mapping: return ("请在原版中映射 Guide、Menu、方向键上下、A 和 B。", "Map Guide, Menu, Up, Down, A and B in XStreaming.")
+        case .mapping: return ("请在原版中映射 Guide、Menu、方向键上下、A 和 B。Apex 大厅还需要 View。", "Map Guide, Menu, Up, Down, A and B in XStreaming. The Apex lobby also needs View.")
         case .menu: return ("无法核对游戏和退出菜单，已停止。", "Could not verify the game and Quit option. Stopped.")
         case .interrupted: return ("已停止退出游戏操作。", "Game navigation stopped.")
         case .unconfirmed: return ("已尝试退出，无法确认结果。请查看主机画面。", "Quit was attempted. Check the console for the result.")
@@ -19,6 +21,8 @@ enum GameQuitResult: Equatable {
 @MainActor protocol GameQuitSession: AnyObject {
     var sessionGeneration: Int { get }
     var info: StreamInfo { get }
+    func beginApex(_ id:Int, _ generation:Int) async -> Bool
+    func apexStep(_ step:ApexStep, _ id:Int, _ generation:Int, row:Int) async -> StepResult
     func beginGameQuit(_ id: Int, _ generation: Int) async -> Bool
     func accountFrame(_ id: Int, _ generation: Int) async -> Data?
     func accountValid(_ id: Int, _ generation: Int) async -> Bool
@@ -31,7 +35,13 @@ struct GameQuitRoute {
     enum Decision: Equatable {
         case wait
         case send(GameStep, Int)
+        case prepareApex(GameOptions)
         case finish(GameQuitResult)
+    }
+    private let afterApex: Bool
+    init(afterApex:Bool=false) {
+        self.afterApex=afterApex
+        if afterApex {opened=true;last = .guide}
     }
     private var before: GameScreen?
     private var previous: GameScreen?
@@ -45,7 +55,7 @@ struct GameQuitRoute {
     private(set) var submitted: GameTile?
     private(set) var last: GameStep?
     private(set) var presses = 0
-    var failure: GameQuitResult { proven ?? (submitted == nil ? .menu : .unconfirmed) }
+    var failure: GameQuitResult { proven ?? (submitted == nil ? (afterApex ? .apexBlocked : .menu) : .unconfirmed) }
     var interrupted: GameQuitResult { proven ?? (submitted == nil ? .interrupted : .unconfirmed) }
 
     private func consistent(_ a: GameScreen, _ b: GameScreen) -> Bool {
@@ -106,17 +116,23 @@ struct GameQuitRoute {
                 target = tile
             } else {
                 guard !guide.tiles.isEmpty else { return .wait }
-                guard
-                    let tile = guide.tiles.first(where: { candidate in
-                        !checked.contains {
-                            abs($0.row - candidate.row) < 12 && GameTile.matches($0.title, candidate.title)
-                        }
-                    })
-                else {
-                    proven = .noGame
-                    return opened ? .send(.dismiss, guide.row) : .finish(.noGame)
+                if afterApex {
+                    let matches=guide.tiles.filter{GameTile.isApex($0.title)}
+                    guard matches.count==1, let same=matches.first else {return .wait}
+                    target=same
+                } else {
+                    guard
+                        let tile = guide.tiles.first(where: { candidate in
+                            !checked.contains {
+                                abs($0.row - candidate.row) < 12 && GameTile.matches($0.title, candidate.title)
+                            }
+                        })
+                    else {
+                        proven = .noGame
+                        return opened ? .send(.dismiss, guide.row) : .finish(.noGame)
+                    }
+                    target = tile
                 }
-                target = tile
             }
             if abs(target.row - guide.row) > 12 { return .send(target.row > guide.row ? .down : .up, guide.row) }
             guard let selected = guide.selected, selected == target else { return .wait }
@@ -129,6 +145,7 @@ struct GameQuitRoute {
                 if abs(delta) < 12 { return .wait }
                 guard (39...70).contains(delta) else { return .finish(failure) }
             }
+            if afterApex && (!GameTile.isApex(options.title) || options.application || (options.inactive && submitted == nil)) {return .finish(failure)}
             if options.application {
                 guard submitted == nil, last == .menu else { return .finish(failure) }
                 return .send(.back, options.row)
@@ -137,11 +154,12 @@ struct GameQuitRoute {
                 guard last == .menu else { return .finish(failure) }
                 if let submitted {
                     guard GameTile.matches(options.title, submitted.title) else { return .finish(.unconfirmed) }
-                    proven = .quit
+                    proven = afterApex ? .apexClosed : .quit
                 }
                 return .send(.back, options.row)
             }
             guard submitted == nil, let target = options.quit, !options.inactive else { return .wait }
+            if GameTile.isApex(options.title) && !afterApex { return .prepareApex(options) }
             if options.onQuit { return .send(.quit, options.row) }
             return .send(target > options.row ? .optionDown : .optionUp, options.row)
         }
@@ -176,11 +194,13 @@ struct GameQuitRoute {
     }
     static func run(
         _ link: GameQuitSession, id: Int, generation: Int,
-        permitted: () -> Bool,
+        permitted: @escaping () -> Bool,
         progress: (Bool) -> Void,
+        apexProgress: (Bool) -> Void = { _ in },
+        apexRecognize: ((Data,Bool) async -> ApexScreen?)? = nil,
         recognize: (Data) async -> GameScreen? = read,
-        pause: (Int) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0) * 1_000_000) },
-        clock: () -> Double = { ProcessInfo.processInfo.systemUptime }
+        pause: @escaping (Int) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0) * 1_000_000) },
+        clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }
     ) async -> GameQuitResult {
         guard link.info.console, generation == link.sessionGeneration, link.info.canNavigate else { return .noStream }
         guard bindings.allSatisfy({ link.info.keys[$0]?.isEmpty == false }) else { return .mapping }
@@ -191,7 +211,8 @@ struct GameQuitRoute {
         defer { link.endAccount(id, generation) }
         guard await link.beginGameQuit(id, generation) else { return .noStream }
         var route = GameQuitRoute()
-        let limit = clock() + 64
+        let hardLimit = clock() + 155
+        var limit = clock() + 64
         var until = clock() + 11
         while clock() < until && clock() < limit {
             guard current() else { return route.interrupted }
@@ -204,10 +225,29 @@ struct GameQuitRoute {
             guard current(), await link.accountValid(id, generation), current() else { return route.interrupted }
             guard clock() < until, clock() < limit else { return route.failure }
             switch route.decide(screen) {
+            case .prepareApex(let options):
+                guard current(),link.info.activeGame != .other else{return .apexBlocked}
+                apexProgress(true)
+                let nav: ApexNavigator
+                if let apexRecognize {
+                    nav=ApexNavigator(link,id:id,generation:generation,permitted:permitted,clock:clock,pause:pause,recognize:apexRecognize)
+                } else {
+                    nav=ApexNavigator(link,id:id,generation:generation,permitted:permitted,clock:clock,pause:pause)
+                }
+                guard await nav.signOut(from:options), current() else {
+                    return nav.needsView ? .mapping : .apexBlocked
+                }
+                apexProgress(false)
+                route=GameQuitRoute(afterApex:true)
+                until=clock()+13
+                limit=min(hardLimit,clock()+52)
             case .finish(let result): return result
             case .wait: await pause(screen == .outside ? 130 : 62)
             case .send(let step, let row):
                 guard current() else { return route.interrupted }
+                if step == .quit && link.info.activeGame == .apex {
+                    guard case .options(let opt)=screen,GameTile.isApex(opt.title) else{return .apexBlocked}
+                }
                 switch await link.gameStep(step, id, generation, row: row) {
                 case .refresh:
                     route.refresh()

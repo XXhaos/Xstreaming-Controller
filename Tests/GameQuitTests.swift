@@ -23,6 +23,26 @@ private func frames(_ values: [GameScreen]) -> [GameScreen] {
         console: true, ownerStop: .ready, accountReady: true)
     var screens: [GameScreen]
     var actions = [GameStep]()
+    var apexActions=[ApexStep]()
+    var apexViews=[ApexScreen]()
+    var afterApex: ((ApexStep)->Void)?
+    func beginApex(_ id:Int,_ generation:Int) async -> Bool {starts+=1;return begin}
+    func apexStep(_ step:ApexStep,_ id:Int,_ generation:Int,row:Int) async -> StepResult {
+        apexActions.append(step)
+        afterApex?(step)
+        return .sent
+    }
+    func nextApex(_ data:Data,_ game:Bool) async -> ApexScreen? {
+        clock+=0.11
+        guard let first=apexViews.first else{return .unknown}
+        if apexViews.count>1 {apexViews.removeFirst()}
+        return first
+    }
+    func launch() async -> ApexResult {
+        let nav=ApexNavigator(self,id:1,generation:10,permitted:{self.authorized},clock:{self.clock},
+             pause:{self.clock+=Double($0)/1000},recognize:nextApex)
+        return await nav.launch{_ in}
+    }
     var rows = [Int]()
     var clock = 0.0
     var starts = 0, ends = 0, reads = 0, submits = 0
@@ -51,7 +71,7 @@ private func frames(_ values: [GameScreen]) -> [GameScreen] {
     func run() async -> GameQuitResult {
         await GameQuit.run(
             self, id: 1, generation: 10, permitted: { self.authorized },
-            progress: { if $0 { self.submits += 1 } },
+            progress: { if $0 { self.submits += 1 } }, apexRecognize:nextApex,
             recognize: { _ in
                 self.reads += 1
                 self.clock += 0.1
@@ -103,6 +123,41 @@ private func frames(_ values: [GameScreen]) -> [GameScreen] {
         if mark { for i in -6...6 { for s in [-1, 1] { fill(519 + i, 459 + i * s, 2, 2, .white) } } }
         NSGraphicsContext.restoreGraphicsState()
         return GuideImage(rep.representation(using: .png, properties: [:])!)!
+    }
+
+    // These are synthetic, plain-text UI fixtures. Nothing from the console
+    // or a real profile is required by the offline test suite.
+    static func apexFixture(_ labels: [(String,Int,Int,CGFloat)], shapes: String = "") -> ApexScreen? {
+        let bitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:1280,pixelsHigh:720,
+            bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,
+            bytesPerRow:0,bitsPerPixel:0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current=NSGraphicsContext(bitmapImageRep:bitmap)!
+        NSColor(calibratedWhite:0.12,alpha:1).setFill()
+        NSRect(x:0,y:0,width:1280,height:720).fill()
+        func rect(_ x:Int,_ y:Int,_ width:Int,_ height:Int) {
+            let edge=NSBezierPath(rect:NSRect(x:x,y:720-y-height,width:width,height:height))
+            edge.lineWidth=3
+            edge.stroke()
+        }
+        if shapes=="dialog" {
+            NSColor.lightGray.setStroke()
+            rect(500,459,132,39)
+            rect(648,459,132,39)
+        }
+        if shapes=="pause" {
+            NSColor(calibratedRed:0.96,green:0.34,blue:0.12,alpha:1).setStroke()
+            rect(516,352,248,35)
+        }
+        for (s,x,y,size) in labels {
+            let style:[NSAttributedString.Key:Any]=[
+                .font:NSFont.systemFont(ofSize:size,weight:.medium),.foregroundColor:NSColor.white]
+            let h=(s as NSString).size(withAttributes:style).height
+            (s as NSString).draw(at:NSPoint(x:CGFloat(x),y:720-CGFloat(y)-h/2),withAttributes:style)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let data=bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.91])!
+        return try? GuideImage(data)?.apexScreen(inGame:true)
     }
 
     static func main() async {
@@ -211,6 +266,111 @@ private func frames(_ values: [GameScreen]) -> [GameScreen] {
         check(
             !GameTile.matches("adventureone", "adventureone2") && !GameTile.matches("adventureone", "adventuretwo")
                 && !GameTile.matches("", ""), "do not match unrelated games")
-        print("PASS game quit checks:", count)
+        let beforeApex=count
+        print("PASS game quit checks:",count)
+        let name="apexlegends"
+        let apex=GameTile(row:400,title:name)
+        let selected=GameGuide(row:398,tiles:[apex])
+        let closed=GameOptions(title:name,row:289,quit:nil,inactive:true)
+        let running=GameOptions(title:name,row:265,quit:459,inactive:false)
+        func stable(_ p:[ApexScreen])->[ApexScreen] {p.flatMap{[$0,$0]}}
+        let starter=Session([])
+        starter.apexViews=stable([.guide(selected),.options(closed),.guide(selected),.outside])
+        starter.afterApex={ [weak starter] key in if key == .openRecent {starter?.info.activeGame = .apex} }
+        check(await starter.launch() == .started && starter.apexActions == [.inspect,.back,.openRecent],"verified recent launch")
+        check(starter.actions.isEmpty && starter.ends==1,"launch never calls a quit action")
+        let lib=Session([])
+        lib.info.keys["DPadLeft"]="mapped"
+        lib.info.keys["DPadRight"]="mapped"
+        lib.apexViews=stable([.guide(GameGuide(row:229,tiles:[a])),.libraryShortcut,.gamesRail,
+            .installed(0,0,false),.installed(1,0,true),.playCard,.outside])
+        lib.afterApex={ [weak lib] key in if key == .play {lib?.info.activeGame = .apex} }
+        check(await lib.launch() == .started && lib.apexActions == [.library,.seeAll,.enterGrid,.right,.openInstalled,.play],"library selects actual installed game and Play")
+        let details=Session([])
+        details.apexViews=stable([.playCard,.guide(selected),.options(closed),.guide(selected),.outside])
+        details.afterApex={ [weak details] key in if key == .openRecent {details?.info.activeGame = .apex} }
+        check(await details.launch() == .started && details.apexActions == [.guide,.inspect,.back,.openRecent],
+              "opening from a details page does not press A on an existing tile")
+        let denied=Session([])
+        denied.info.activeGame = .other
+        check(await denied.launch() == .otherGame && denied.apexActions.isEmpty && denied.starts==0,"another game cannot be replaced")
+        let fake=Session([])
+        fake.apexViews=stable([.guide(selected),.options(GameOptions(title:"apexlegends2",row:265,quit:nil,inactive:true))])
+        check(await fake.launch() == .menu && fake.apexActions == [.inspect],"mismatched menu cannot launch")
+        let cloud=Session([])
+        cloud.info.console=false
+        check(await cloud.launch() == .noStream && cloud.starts==0,"no cloud launch")
+        let uncertain=Session([])
+        uncertain.apexViews=stable([.guide(selected),.options(closed),.guide(selected),.unknown])
+        check(await uncertain.launch() == .unconfirmed && uncertain.apexActions.last == .openRecent,"never report launch solely from button press")
+        let apexChanged=Session([])
+        apexChanged.apexViews=stable([.guide(selected),.options(closed)])
+        apexChanged.afterApex={ [weak apexChanged] _ in apexChanged?.sessionGeneration+=1 }
+        check(await apexChanged.launch() == .canceled && apexChanged.apexActions == [.inspect],"session change cancels launch")
+        let opened=Session([])
+        opened.info.activeGame = .apex
+        opened.apexViews=[.outside,.outside,.outside,.title]
+        check(await opened.launch() == .already && opened.apexActions.isEmpty,"already visible does not click Play")
+        func quitting(_ inGame:[ApexScreen]) -> Session {
+            let s=Session(frames([.guide(selected),.options(running),.guide(selected),options(457,name),
+                                  .guide(selected),.options(closed),.guide(selected),.outside]))
+            s.info.activeGame = .apex
+            s.info.keys["View"]="configured"
+            s.apexViews=stable([.guide(selected)]+inGame)
+            return s
+        }
+        let signed=quitting([.lobby,.pause,.confirmation,.title])
+        check(await signed.run() == .apexClosed,"Apex signs out before quitting")
+        check(signed.apexActions == [.leaveOptions,.resume,.menu,.view,.confirmSignOut,.reopenGuide],"Menu View A only after matching pages")
+        check(signed.actions == [.menu,.menu,.quit,.menu,.back,.dismiss] && signed.submits==1,"freshly find same title after signing out")
+        for p in [ApexScreen.title,.welcome] {
+            let loggedOut=quitting([p])
+            check(await loggedOut.run() == .apexClosed && loggedOut.apexActions == [.leaveOptions,.resume,.reopenGuide],"never submit on title screen or EA welcome")
+        }
+        for pages:[ApexScreen] in [[.unknown],[.lobby,.unknown],[.lobby,.pause,.unknown],[.lobby,.pause,.confirmation,.lobby],[.confirmation]] {
+            let s=quitting(pages)
+            check(await s.run() == .apexBlocked && s.submits == 0 && !s.actions.contains(.quit),"unknown sign-out or missing result protects game")
+            check(s.apexActions.filter{$0 == .confirmSignOut}.count <= 1,"no replay after uncertainty")
+        }
+        let other=quitting([.lobby,.pause,.confirmation,.title])
+        other.afterApex={ [weak other] step in if step == .menu {other?.info.activeGame = .other} }
+        check(await other.run() == .apexBlocked && !other.apexActions.contains(.view),"title switch revokes signout")
+        let switched=quitting([.title])
+        switched.screens=frames([.guide(selected),.options(running),guide(398)])
+        check(await switched.run() == .apexBlocked && !switched.actions.contains(.quit),"never quit another game after signout")
+        check(GuideImage.apexState(["准备就绪","传奇","商店"],titleMark:false) == .lobby,"lobby markers")
+        check(GuideImage.apexState(["SETTINGS","Return to Main Menu"],titleMark:false) == .pause,"menu markers")
+        check(GuideImage.apexState(["返回主菜单？","确定","取消"],titleMark:false) == .confirmation,"signout question")
+        for prompt in [["购买","返回主菜单","确定","取消"],["返回大厅","是","否"],["Leave match","Yes","No"],["设置","返回大厅"],["A 继续"],["退出登录","确定"]] {
+            check(GuideImage.apexState(prompt,titleMark:false) == .unknown,"never confirm a different prompt")
+        }
+        check(GuideImage.apexState(["A 重试"],titleMark:true) == .title,"verified title card")
+        check(GuideImage.apexState(["欢迎来到 Apex Legends","登录或创建 EA 账户"],titleMark:false) == .welcome,"EA sign-in screen")
+        let dialog:[(String,Int,Int,CGFloat)]=[
+            ("返回主菜单",566,295,30),("A 是",544,480,18),("B 取消",682,480,18)]
+        check(apexFixture(dialog,shapes:"dialog") == .confirmation,"Vision verifies the exact sign-out modal")
+        check(apexFixture(dialog) == .unknown,"text without the two buttons cannot authorize A")
+        var otherQuestion=dialog
+        otherQuestion[0]=("返回大厅",566,295,30)
+        check(apexFixture(otherQuestion,shapes:"dialog") == .unknown,"leaving a match must not match")
+        otherQuestion[0]=("确认购买",566,295,30)
+        check(apexFixture(otherQuestion,shapes:"dialog") == .unknown,"store confirmation cannot match")
+        var invertedPrompt=dialog
+        invertedPrompt[1]=("A 取消",543,480,18)
+        invertedPrompt[2]=("B 是",687,480,18)
+        check(apexFixture(invertedPrompt,shapes:"dialog") == .unknown,"invertedPrompt button meanings cannot match")
+        check(apexFixture([("返回主菜单",990,672,20)],shapes:"pause") == .pause,"View shortcut with obscured Settings")
+        check(apexFixture([("返回主菜单",990,672,20)]) == .unknown,"a footer alone is insufficient")
+        check(apexFixture([("游玩",325,30,22),("挑战",445,30,22),("商店",900,30,22),("Y 准备",602,645,23)]) == .lobby,
+              "Vision reads a lobby using the nav tabs and ready prompt")
+        check(apexFixture([("游玩",325,30,22),("商店",900,30,22)]) == .unknown,"tabs alone are not a lobby")
+        let noView=quitting([.lobby,.pause,.confirmation,.title])
+        noView.info.keys["View"]=nil
+        check(await noView.run() == .mapping && !noView.apexActions.contains(.menu) && noView.submits==0,
+              "unmapped View cannot start the in-game sign-out")
+        let titleNoView=quitting([.title])
+        titleNoView.info.keys["View"]=nil
+        check(await titleNoView.run() == .apexClosed,"a signed-out title screen does not need View")
+        print("PASS Apex launch and exit checks:",count-beforeApex)
     }
 }

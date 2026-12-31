@@ -14,7 +14,11 @@ export type Model = {
   console?: boolean;
   showingCode?: boolean;
   syncingCode?: boolean;
-  gameStage?: "finding_game" | "checking_exit";
+  profileMode?: "whitelist" | "logout";
+  profileStage?: "openingSettings" | "readingProfiles" | "reviewingProfiles" | "verifyingProfiles" | "removingProfiles";
+  profileBot?: boolean;
+  profileReview?: {nonce: string; mode:"whitelist"|"logout"; tags:string[]; keep:number[]; stale:boolean};
+  gameStage?: "finding_game" | "checking_exit" | "apex_finding" | "apex_library" | "apex_opening" | "signing_out_apex" | "rechecking_apex";
   accountStage?: "check" | "preparing" | "guide" | "profile" | "picker" | "login";
   capturing?: number;
   captureLimit?: number;
@@ -61,7 +65,23 @@ const labels = {
   login: ["正在等待并核对 Xbox 登录码…", "Waiting for and checking the Xbox sign-in code…"],
   capture: ["截屏", "Capture"],
   copying: ["同步中", "Syncing"],
-  capture_hint: ["截取游戏原图，通过微信输入法复制，并发送给已配对的 Telegram 私聊", "Copy the game frame via WeType and send the original to your paired Telegram chat"],
+  capture_hint: ["通过微信输入法复制游戏原图，向已配对的 Telegram 私聊发送照片", "Copy the original via WeType and send a photo to your paired Telegram chat"],
+  whitelist: ["白名单","Whitelist"],
+  logout: ["退出登录","Remove profiles"],
+  whitelist_hint: ["选择需要保留的 Xbox 账号。保存名单不会移除账号。","Choose Xbox profiles to protect. Saving never removes profiles."],
+  logout_hint: ["预览并确认从这台 Xbox 移除非白名单账号","Review unprotected profiles before removing them from this Xbox"],
+  openingSettings: ["正在打开主机的账户设置…","Opening Xbox account settings…"],
+  readingProfiles: ["正在逐个核对完整 Xbox ID…","Checking each full gamertag…"],
+  reviewingProfiles: ["请核对账号名单","Review the profiles"],
+  botReview: ["请在 Telegram 私聊中确认名单…","Review the profiles in your private Telegram chat…"],
+  verifyingProfiles: ["正在复核主机和名单…","Rechecking the console and profiles…"],
+  removingProfiles: ["正在逐个移除并复核账号…","Removing and verifying each profile…"],
+  apex_hint: ["打开已安装的 Apex Legends，不自动选择账号或开始对局","Open the installed Apex Legends game without signing in or entering a match"],
+  apex_finding: ["正在查找 Apex Legends…","Looking for Apex Legends…"],
+  apex_library: ["正在游戏库查找 Apex Legends…","Looking in installed games…"],
+  apex_opening: ["正在确认 Apex Legends 已启动…","Checking that Apex Legends has opened…"],
+  signing_out_apex: ["正在返回 Apex 并核对游戏内登出…","Returning to Apex to verify sign-out…"],
+  rechecking_apex: ["已确认登出，正在核对 Apex 退出菜单…","Sign-out verified. Checking the Apex Quit menu…"],
   game_quit: ["退出游戏", "Quit game"],
   game_quit_hint: ["退出正在运行的 Xbox 游戏，保留串流。未保存的进度可能丢失。", "Quit the running Xbox game and keep streaming. Unsaved progress may be lost."],
   finding_game: ["正在核对当前游戏和退出选项…", "Checking the running game and its Quit option…"],

@@ -38,7 +38,7 @@ fi
 for required in '_mouseKeyboardConfig' 'onKeyDown' 'onKeyUp' 'queueGamepadState' 'mergeState'; do
   grep -q "$required" "$res/stream.js"
 done
-for required in 'image/png' 'drawImage' 'onDisconnect' 'image/jpeg' 'getPlayerState' 'beginAccount' 'accountStep' 'endAccount' 'beginGameQuit' 'gameStep'; do
+for required in 'image/png' 'drawImage' 'onDisconnect' 'image/jpeg' 'getPlayerState' 'beginAccount' 'accountStep' 'endAccount' 'beginGameQuit' 'gameStep' 'beginApex' 'apexStep' 'beginProfiles' 'armProfiles' 'profileStep'; do
   grep -q "$required" "$res/stream.js"
 done
 if grep -Eiq 'signin://|xsingleuserproxy://|/ext/user|launch_title|Shell/SignIn|access_token|refresh_token|Authorization: Bearer|/oauth2/|navigator[.]clipboard|sendBeacon[(]|NSAppleEventDescriptor' "$res/stream.js" "$res/ui.js" "$work/"*.strings; then
