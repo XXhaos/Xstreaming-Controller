@@ -13,7 +13,7 @@ final class SurfaceQA {
     private var number = 0
     private var tools: [String] = []
     private var panelModel: JSONObject = [:]
-    private var confirmation = CloseConfirmation()
+    private var confirmation = ToolbarConfirmation()
     private var exits = 0
     private var regions = 0
     private var checks = 0
@@ -54,6 +54,12 @@ final class SurfaceQA {
             context: nil, eventNumber: number, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
             panel.sendEvent(e)
         } else { ensure(false, "construct local event") }
+    }
+
+    private func updateConfirmation() {
+        panelModel["armed"] = confirmation.pending == .close
+        panelModel["logoutArmed"] = confirmation.pending == .logout
+        pad.update(panelModel)
     }
 
     func tap(_ key: String, secondary: Bool = false) async {
@@ -108,6 +114,8 @@ final class SurfaceQA {
         guard pad.ready && settings.ready && app.link == nil else { return 2 }
         await advance(300)
         let preview = await readLayout(settings.view)
+        let explanation = (try? await settings.view.evaluateJavaScript("document.querySelector('footer')?.textContent")) as? String ?? ""
+        ensure(explanation.contains("点两次") && explanation.contains("/logout 直接执行"), "Settings explain the two different confirmation policies")
         let heading = (try? await settings.view.evaluateJavaScript("document.querySelector('.primary').textContent")) as? String
         ensure(heading == "打开 XStreaming↗", "The 1.0.0 launch label is restored")
         let launchMenu = NSMenu()
@@ -242,7 +250,18 @@ final class SurfaceQA {
             if kind == "profileChoice" { self.profileResponse = value as? JSONObject }
             if ["whitelist", "logout", "cancelProfiles", "closeStream", "capture", "hide", "addAccount", "cancelAccount", "dismissCode", "apex", "gameQuit", "cancelGameQuit"].contains(kind), let id = value as? Int, id == 100 {
                 self.tools.append(kind)
-                if kind == "whitelist" || kind == "logout" {
+                var accepted = false
+                if kind == "closeStream" || kind == "logout" {
+                    accepted = self.confirmation.click(kind == "logout" ? .logout : .close, overlay:id, session:8, at:ProcessInfo.processInfo.systemUptime)
+                    if !accepted {
+                        DispatchQueue.main.asyncAfter(deadline:.now()+3.02) { [weak self] in
+                            guard let self else { return }
+                            self.confirmation.expire(at:ProcessInfo.processInfo.systemUptime)
+                            self.updateConfirmation()
+                        }
+                    }
+                } else { self.confirmation.cancel() }
+                if kind == "whitelist" || (kind == "logout" && accepted) {
                     self.panelModel["profileStage"] = "readingProfiles"
                     self.panelModel["profileMode"] = kind
                 }
@@ -257,15 +276,12 @@ final class SurfaceQA {
                 if kind == "addAccount" { self.panelModel["accountStage"] = "picker" }
                 if kind == "cancelAccount" { self.panelModel["accountStage"] = "" }
                 if kind == "dismissCode" { self.panel.clearCode() }
-                if kind == "closeStream" {
-                    if self.confirmation.click(id, at: ProcessInfo.processInfo.systemUptime) { self.exits += 1 }
-                } else { self.confirmation.cancel() }
+                if kind == "closeStream" && accepted { self.exits += 1 }
                 if kind == "hide", var prefs = self.panelModel["preferences"] as? JSONObject {
                     prefs["virtual_gamepad_enabled"] = !(prefs["virtual_gamepad_enabled"] as? Bool ?? false)
                     self.panelModel["preferences"] = prefs
                 }
-                self.panelModel["armed"] = self.confirmation.armed
-                self.pad.update(self.panelModel)
+                self.updateConfirmation()
             }
             if kind == "input", let payload = value as? JSONObject,
                let state = InputFilter.sanitize(payload["pressures"]) {
@@ -429,7 +445,8 @@ final class SurfaceQA {
         await tap("apex")
         ensure(tools.last=="cancelGameQuit" && latest.isEmpty && exits==0,"APEX cancels without input or stream closure")
         let fixtureTags=["River", "测试玩家#1001", "测试玩家#1002"]
-        for mode in ["whitelist","logout"] {
+        do {
+            let mode = "whitelist"
             await tap(mode)
             ensure(tools.last == mode && latest.isEmpty, "Profile toolbar action starts from the correct button")
             profileResponse=nil
@@ -444,36 +461,59 @@ final class SurfaceQA {
                 !document.querySelector('[data-pad]') && document.querySelector('.profile-review').getBoundingClientRect().height<530; })()
             """)
             ensure(view as? Bool == true && regions == 2, "Full ID suffix, protected selection and panel hit regions")
-            if mode == "whitelist" {
-                if let image = try? await pad.view.takeSnapshot(configuration:nil),
-                   let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data:tiff),
-                   let png = bitmap.representation(using:.png,properties:[:]) {
-                    try? png.write(to:URL(fileURLWithPath:"build/whitelist-preview.png"))
-                }
-                _ = try? await pad.view.evaluateJavaScript("document.querySelector('[data-profile-index=\"0\"]').click()")
-                await advance()
-                _ = try? await pad.view.evaluateJavaScript("document.querySelector('[data-profile-index=\"2\"]').click()")
-                await advance()
-                _ = try? await pad.view.evaluateJavaScript("document.querySelector('[data-profile-index=\"1\"]').click()")
-                await advance()
-                _ = try? await pad.view.evaluateJavaScript("document.querySelector('[data-review=save]').click()")
-                await advance()
-                ensure(profileResponse?["action"] as? String == "save" && profileResponse?["keep"] as? [Int] == [0,2],
-                       "Multiple selections, removal from whitelist and save by index only")
-            } else {
-                let ok = try? await pad.view.evaluateJavaScript("""
-                document.querySelectorAll('[data-remove=true]').length===2 &&
-                document.querySelectorAll('[data-profile-index]:disabled').length===3 &&
-                document.querySelector('[data-review=approve]').textContent.includes('2')
-                """)
-                ensure(ok as? Bool == true && profileResponse == nil, "Logout is a read-only preview until confirmed")
-                _ = try? await pad.view.evaluateJavaScript("document.querySelector('[data-review=cancel]').click()")
-                await advance()
-                ensure(profileResponse?["action"] as? String == "cancel" && exits == 0, "Cancel cannot authorize removal")
+            if let image = try? await pad.view.takeSnapshot(configuration:nil),
+               let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data:tiff),
+               let png = bitmap.representation(using:.png,properties:[:]) {
+                try? png.write(to:URL(fileURLWithPath:"build/whitelist-preview.png"))
             }
+            _ = try? await pad.view.evaluateJavaScript("document.querySelector('[data-profile-index=\"0\"]').click()")
+            await advance()
+            _ = try? await pad.view.evaluateJavaScript("document.querySelector('[data-profile-index=\"2\"]').click()")
+            await advance()
+            _ = try? await pad.view.evaluateJavaScript("document.querySelector('[data-profile-index=\"1\"]').click()")
+            await advance()
+            _ = try? await pad.view.evaluateJavaScript("document.querySelector('[data-review=save]').click()")
+            await advance()
+            ensure(profileResponse?["action"] as? String == "save" && profileResponse?["keep"] as? [Int] == [0,2],
+                   "Multiple selections, removal from whitelist and save by index only")
             await tap(mode)
             ensure(tools.last == "cancelProfiles" && latest.isEmpty,"Cancel without sending any manual input")
         }
+        profileResponse=nil
+        let beforeLogout=await readLayout(pad.view)["logout"]
+        await tap("logout")
+        let warning = try? await pad.view.evaluateJavaScript("""
+           document.querySelector('[data-pad-tool=logout]').textContent === '确认移除' &&
+           document.querySelector('[data-pad-tool=logout]').dataset.armed === 'true' &&
+           document.querySelector('.vg-toast')?.textContent.includes('非白名单') &&
+           document.querySelector('.vg-toast')?.textContent.includes('3 秒') &&
+           !document.querySelector('.profile-review')
+        """)
+        ensure(warning as? Bool == true && confirmation.pending == .logout &&
+               panelModel["profileMode"] as? String == "" && latest.isEmpty, "First logout only warns, no navigation or input")
+        ensure(await readLayout(pad.view)["logout"] == beforeLogout, "Confirmation stays under the pointer")
+        let warningCapture=WKSnapshotConfiguration()
+        warningCapture.rect=CGRect(x:0,y:0,width:pad.view.bounds.width,height:124)
+        if let image = try? await pad.view.takeSnapshot(configuration:warningCapture),
+           let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data:tiff),
+           let png = bitmap.representation(using:.png,properties:[:]) {
+            try? png.write(to:URL(fileURLWithPath:"build/logout-preview.png"))
+        }
+        await advance(3200)
+        ensure(!confirmation.armed && panelModel["profileMode"] as? String == "", "Expired warning cannot start logout")
+        await tap("logout"); await tap("close")
+        ensure(confirmation.pending == .close && exits == 0, "Logout cannot confirm close")
+        await tap("logout")
+        ensure(confirmation.pending == .logout && panelModel["profileMode"] as? String == "" && exits == 0, "Close cannot confirm logout")
+        await tap("logout")
+        let started = try? await pad.view.evaluateJavaScript("""
+            document.querySelector('[data-pad-tool=logout]').textContent === '停止操作' &&
+            document.querySelector('[data-pad-tool=whitelist]').disabled && !document.querySelector('.profile-review')
+        """)
+        ensure(started as? Bool == true && !confirmation.armed && panelModel["profileMode"] as? String == "logout" &&
+               profileResponse == nil && exits == 0, "Second logout starts exactly one job with no review prompt")
+        await tap("logout")
+        ensure(tools.last == "cancelProfiles" && latest.isEmpty && !confirmation.armed, "Logout can stop without authorizing a new operation")
         let sample = DeviceCode("TEST1234")!
         func showFixture(_ duration: Double) {
             panel.showCode(sample, caption:"Xbox 登录码", status:"正在通过微信输入法同步…", duration:duration)

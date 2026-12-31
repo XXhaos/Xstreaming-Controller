@@ -11,13 +11,14 @@ export type Model = {
   native: boolean;
   notice?: string;
   armed?: boolean;
+  logoutArmed?: boolean;
   console?: boolean;
   showingCode?: boolean;
   syncingCode?: boolean;
   profileMode?: "whitelist" | "logout";
   profileStage?: "openingSettings" | "readingProfiles" | "reviewingProfiles" | "verifyingProfiles" | "removingProfiles";
   profileBot?: boolean;
-  profileReview?: {nonce: string; mode:"whitelist"|"logout"; tags:string[]; keep:number[]; stale:boolean};
+  profileReview?: {nonce: string; mode:"whitelist"; tags:string[]; keep:number[]; stale:boolean};
   gameStage?: "finding_game" | "checking_exit" | "apex_finding" | "apex_library" | "apex_opening" | "signing_out_apex" | "rechecking_apex";
   accountStage?: "check" | "preparing" | "guide" | "profile" | "picker" | "login";
   capturing?: number;
@@ -69,7 +70,9 @@ const labels = {
   whitelist: ["白名单","Whitelist"],
   logout: ["退出登录","Remove profiles"],
   whitelist_hint: ["选择需要保留的 Xbox 账号。保存名单不会移除账号。","Choose Xbox profiles to protect. Saving never removes profiles."],
-  logout_hint: ["预览并确认从这台 Xbox 移除非白名单账号","Review unprotected profiles before removing them from this Xbox"],
+  logout_hint: ["3 秒内点两次，从这台 Xbox 移除所有非白名单账号","Click twice within 3 seconds to remove all unprotected profiles from this Xbox"],
+  confirm_logout: ["确认移除","Remove now"],
+  confirm_logout_hint: ["3 秒内再点一次，将从这台 Xbox 移除所有非白名单账号。下次需重新登录，未同步的进度可能丢失。","Click again within 3 seconds to remove all unprotected profiles from this Xbox. Sign-in will be required again. Unsynced progress may be lost."],
   openingSettings: ["正在打开主机的账户设置…","Opening Xbox account settings…"],
   readingProfiles: ["正在逐个核对完整 Xbox ID…","Checking each full gamertag…"],
   reviewingProfiles: ["请核对账号名单","Review the profiles"],

@@ -27,7 +27,7 @@ enum ProfileResult: Error, Equatable {
         case .changed:return ("账号或页面发生变化，已停止。请重新核对白名单。","The list or screen changed. Review the whitelist again.")
         case .reviewFirst:return ("请先打开「白名单」，核对要保留的账号并保存。","Review and save the whitelist first.")
         case .canceled:return ("账号操作已取消。","Account operation canceled.")
-        case .timeout:return ("确认已过期，请重新读取名单。","Review expired. Read the list again.")
+        case .timeout:return ("账号操作超时，请核对主机。","Profile operation timed out. Check the console.")
         case .storage:return ("未能保存白名单，请重试。","Could not save the whitelist.")
         case .incomplete(let n):return ("已核实移除 \(n) 个，操作未全部确认。请查看主机，不会重试。","\(n) removals verified. Check the console. No automatic retry.")
         }
@@ -228,29 +228,36 @@ enum ProfileResult: Error, Equatable {
 
     private func execute(_ mode: ProfilePurpose, _ store: ProfileStore,
                          review: (ProfileReview) async -> ProfileReview.Choice) async throws -> ProfileResult {
-        if mode == .logout && store.value == nil { return .reviewFirst }
+        let snapshot = store.value
+        if mode == .logout && snapshot == nil { return .reviewFirst }
         progress(.openingSettings)
         let start = try await observe(seconds:11) { $0 != .unknown }
         let initial = try await enterList(start)
         progress(.readingProfiles)
         let (tags, last) = try await scan(from:initial)
-        let snapshot = store.value
+        guard store.value == snapshot else { return .changed }
         guard let proposal = ProfileReview(purpose:mode,tags:tags,store:store) else { return .reviewFirst }
         if mode == .logout && proposal.targets.isEmpty { return .allProtected }
-        progress(.reviewingProfiles)
-        let choice = await review(proposal)
-        guard choice != .cancel, await valid() else { return .canceled }
-        guard store.value == snapshot else { return .changed }
-        progress(.verifyingProfiles)
-        // A newly decoded frame after the review is required, even for save.
-        let page = try await observe { self.agrees($0,.cards(last)) }
+        // Only the whitelist editor exchanges a proposal. A logout has already
+        // been requested by two toolbar clicks or the paired owner's command.
+        var selection: Set<Int>?
         if mode == .whitelist {
-            guard case .save(let selected) = choice, selected.allSatisfy(tags.indices.contains) else { return .canceled }
+            progress(.reviewingProfiles)
+            guard case .save(let selected) = await review(proposal),
+                  selected.allSatisfy(tags.indices.contains) else { return .canceled }
+            selection = selected
+        }
+        progress(.verifyingProfiles)
+        guard await valid() else { return .canceled }
+        guard store.value == snapshot else { return .changed }
+        let page = try await observe { self.agrees($0,.cards(last)) }
+        guard store.value == snapshot else { return .changed }
+        if let selected = selection {
             let list = selected.sorted().map { tags[$0] }
             guard store.save(list) else { return .storage }
             return .saved(list.count)
         }
-        guard case .approve = choice, let protected = snapshot, case .cards(let end) = page else { return .canceled }
+        guard mode == .logout, let protected = snapshot, case .cards(let end) = page else { return .canceled }
         var (current,card) = try await scan(from:end)
         guard current == tags, store.value == protected, await valid(),
               await link.armProfiles(id,generation,count:proposal.targets.count) else { return .changed }

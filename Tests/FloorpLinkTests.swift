@@ -17,7 +17,7 @@ import Darwin
             mode.hasPrefix("logout") ? .logout : mode.hasPrefix("game") ? .gameQuit : mode.hasPrefix("shot") ? .screenshot :
             mode.hasPrefix("upload") ? .upload : isStop ? .stop : .signIn
         let link = FloorpLink.connectToBot(folder,owner:peer,operation:operation)
-        if ["wrong","malformed","extra","eof","stopExtra","stopSignIn","stopShort","shotExtra","uploadBad","gameStop","gameExtra"].contains(mode) {
+        if ["wrong","malformed","extra","eof","stopExtra","stopSignIn","stopShort","shotExtra","uploadBad","gameStop","gameExtra","logoutLegacy","logoutExtra","logoutWhitelist"].contains(mode) {
             check(link == nil, "reject invalid request " + mode)
             return
         }
@@ -34,13 +34,25 @@ import Darwin
             let tags=[XboxTag("Meadow#1101")!,XboxTag("Meadow#1102")!]
             check(store.save([tags[1]]),"temporary fixture")
             let proposal=ProfileReview(purpose:operation == .whitelist ? .whitelist : .logout,tags:tags,store:store)!
+            if operation == .logout {
+                check(!link.offerProfiles(proposal),"logout never exposes profile names")
+                switch mode {
+                case "logoutDirect":link.profilesFinished(.removed(1))
+                case "logoutIncomplete":link.profilesFinished(.incomplete(0))
+                case "logoutProtected":link.profilesFinished(.allProtected)
+                case "logoutFirst":link.profilesFinished(.reviewFirst)
+                case "logoutIdle":link.profilesFinished(.noStream)
+                default:fatalError("invalid logout operation")
+                }
+                check(!link.alive,"one terminal profile result")
+                return
+            }
             check(link.offerProfiles(proposal) && !link.offerProfiles(proposal),"single private review")
             let end=ProcessInfo.processInfo.systemUptime+3
             while ProcessInfo.processInfo.systemUptime<end {
                 if let reply=link.readProfileChoice(proposal) {
                     switch reply {
                     case .save(let ids):check(ids == [0,1],"both IDs");link.profilesFinished(.saved(ids.count))
-                    case .approve:link.profilesFinished(.removed(1))
                     case .cancel:link.profilesFinished(.canceled)
                     }
                     return
@@ -166,9 +178,11 @@ import Darwin
             ("uploadBad",""),("uploadBadData","ERR canceled\n"),("uploadOk","copied 1"),
             ("uploadFailed","failed 0"),("uploadUnknown","copied 1")
         ] : operation == .whitelist ? [
-            ("whitelistSave","OK SAVED 2\n"),("whitelistWrong","ERR canceled\n")
+            ("whitelistSave","OK SAVED 2\n"),("whitelistWrong","ERR canceled\n"),("whitelistStale","ERR canceled\n")
         ] : operation == .logout ? [
-            ("logoutApprove","OK REMOVED 1\n"),("logoutStale","ERR canceled\n"),("logoutInvalid","ERR canceled\n")
+            ("logoutDirect","OK REMOVED 1\n"),("logoutIncomplete","ERR INCOMPLETE 0\n"),
+            ("logoutProtected","OK PROTECTED\n"),("logoutFirst","ERR REVIEW_FIRST\n"),("logoutIdle","ERR noStream\n"),
+            ("logoutLegacy",""),("logoutExtra",""),("logoutWhitelist","")
         ] : operation == .gameQuit ? [
             ("gameStop",""),("gameExtra",""),("gameClosed","OK GAME_CLOSED\n"),
             ("gameApex","OK APEX_CLOSED\n"),("gameProtected","ERR apexBlocked\n"),
@@ -194,7 +208,8 @@ import Darwin
             try child.run()
             let conn = accept(fd,nil,nil)
             check(conn >= 0,"accept " + mode)
-            let frames = ["malformed":"XSC1 OTHER!\n", "extra":"XSC1 SIGNIN\nX",
+            let frames = ["logoutLegacy":"XSC1 LOGOUT\n","logoutExtra":"XSC2 LOGOUT\nX","logoutWhitelist":"XSC1 WHITELIST\n",
+                          "malformed":"XSC1 OTHER!\n", "extra":"XSC1 SIGNIN\nX",
                           "gameStop":"XSC1 STOP\n", "gameExtra":"XSC1 QUITGAME\nX",
                           "shotExtra":"XSC1 SCREENSHOT\nX", "uploadBad":"XSC1 SCREENSHOT\n",
                           "stopExtra":"XSC1 STOP\nX", "stopSignIn":"XSC1 SIGNIN\n", "stopShort":"XSC1 ST"]
@@ -205,7 +220,7 @@ import Darwin
                 if mode == "stopShort" { shutdown(conn,SHUT_WR) }
             }
             var data = [UInt8](repeating:0,count:32768)
-            if operation == .whitelist || operation == .logout {
+            if operation == .whitelist {
                 var message=Data()
                 while message.last != 10 && message.count < 8200 {
                     let n=recv(conn,&data,data.count,0);if n<=0 {break}
@@ -213,8 +228,8 @@ import Darwin
                 }
                 check(message.starts(with:Data("REVIEW ".utf8)), "private review")
                 let parsed=try JSONSerialization.jsonObject(with:Data(message.dropFirst(7))) as! [String:Any]
-                var reply:[String:Any] = ["nonce":mode=="logoutStale" ? "stale" : parsed["nonce"]!, "action":"approve"]
-                if mode=="whitelistSave" || mode=="logoutInvalid" {reply["action"]="save";reply["keep"]=[0,1]}
+                var reply:[String:Any] = ["nonce":mode=="whitelistStale" ? "stale" : parsed["nonce"]!, "action":"approve"]
+                if mode=="whitelistSave" || mode=="whitelistStale" {reply["action"]="save";reply["keep"]=[0,1]}
                 for b in try JSONSerialization.data(withJSONObject:reply)+Data([10]) {
                     var byte=b
                     _=Darwin.send(conn,&byte,1,0)

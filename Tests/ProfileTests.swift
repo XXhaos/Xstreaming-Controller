@@ -28,6 +28,8 @@ private let console = "AAAABBBBCCCCDD"
     var refresh = 0
     var fixture = console
     var previous: ProfileScreen?
+    var stages = [ProfileNavigator.Stage]()
+    var beforeVerification: (() -> Void)?
     var afterConfirm: (() -> Void)?
     func beginProfiles(_ id:Int,_ generation:Int,write:Bool) async -> String? {
         guard !reject else { return nil }
@@ -73,8 +75,11 @@ private let console = "AAAABBBBCCCCDD"
         return .sent
     }
 
-    func run(_ purpose: ProfilePurpose, _ prefs: UserDefaults, answer: (ProfileReview)->ProfileReview.Choice) async -> ProfileResult {
-        let nav=ProfileNavigator(self,id:1,generation:8,defaults:prefs,permitted:{self.valid},progress:{_ in},
+    func run(_ purpose: ProfilePurpose, _ prefs: UserDefaults, answer: (ProfileReview)->ProfileReview.Choice = { _ in fatalError("Unexpected account review") }) async -> ProfileResult {
+        let nav=ProfileNavigator(self,id:1,generation:8,defaults:prefs,permitted:{self.valid},progress:{ stage in
+                  self.stages.append(stage)
+                  if stage == .verifyingProfiles { self.beforeVerification?() }
+              },
               recognize:{ _ in self.readCount+=1;self.clock+=0.055;return self.page ?? self.card() },
               pause:{self.clock+=Double($0)/1000},clock:{self.clock})
         return await nav.run(purpose) { answer($0) }
@@ -114,7 +119,7 @@ private let console = "AAAABBBBCCCCDD"
         verify(GuideImage.reconcileLatin(XboxTag("Lighthouse#1123")!,slim,slim) == nil,"never change a suffix")
         verify(GuideImage.reconcileLatin(XboxTag("Lighthouse")!,slim,slim) == nil,"never invent a suffix")
         let first=TestLink()
-        verify(await first.run(.logout,d) { _ in .approve } == .reviewFirst && first.inputs.isEmpty,"empty defaults block logout")
+        verify(await first.run(.logout,d) == .reviewFirst && first.inputs.isEmpty,"empty defaults block logout")
         verify(ProfileReview(purpose:.whitelist,tags:[a,a],store:store) == nil,"duplicate ID")
         let reader=TestLink()
         reader.index=1
@@ -142,17 +147,20 @@ private let console = "AAAABBBBCCCCDD"
             verify(r.keep == [0,1],"existing selections shown")
             return .save([1])
         } == .saved(1),"remove from whitelist")
+        let plan = ProfileReview(purpose:.logout,tags:[a,b,c],store:store)!
+        verify(plan.keep == [1] && plan.targets == [a,c],"exact local removal plan")
+        for action in ["approve","save","cancel"] {
+            verify(plan.choice(["nonce":plan.nonce,"action":action]) == nil,"legacy callbacks cannot change a direct request")
+        }
         let handoff=TestLink()
-        verify(await handoff.run(.logout,d) { r in
-            verify(r.keep == [1] && r.targets == [a,c],"exact preview")
-            verify(r.choice(["nonce":r.nonce,"action":"save","keep":[]]) == nil,"logout cannot edit")
-            return .cancel
-        } == .canceled && handoff.armed == 0 && handoff.removed.isEmpty,"cancel never arms")
+        handoff.beforeVerification={handoff.valid=false}
+        verify(await handoff.run(.logout,d) == .canceled && handoff.armed == 0 && handoff.removed.isEmpty,"disconnect before revalidation cannot arm")
         for ordering in [[a,b,c],[b,c,a],[c,a,b]] {
             let x=TestLink()
             x.list=ordering
             x.index=2
-            let status = await x.run(.logout,d) { r in r.choice(["nonce":r.nonce,"action":"approve"])! }
+            let status = await x.run(.logout,d)
+            verify(x.stages == [.openingSettings,.readingProfiles,.verifyingProfiles,.removingProfiles],"direct request skips only interactive review")
             verify(status == .removed(2) && x.list == [b] && Set(x.removed)==Set([a,c]),"verified removal, protected suffix and changed positions")
             verify(x.inputs.filter{$0 == .confirm}.count == 2 && x.finishCount==1 && !x.active,"one confirmation per account and cleanup")
         }
@@ -163,40 +171,43 @@ private let console = "AAAABBBBCCCCDD"
         missing.list=[a,c]
         verify(await missing.run(.logout,d){_ in fatalError()} == .reviewFirst && missing.removed.isEmpty,"unknown or changed protected ID")
         let inserted=TestLink()
-        verify(await inserted.run(.logout,d){_ in inserted.list=[XboxTag("other")!,b,c];return .approve} == .changed &&
-               inserted.armed==0 && inserted.removed.isEmpty,"roster changes during review")
+        inserted.beforeVerification={ inserted.list=[XboxTag("other")!,b,c] }
+        verify(await inserted.run(.logout,d) == .changed &&
+               inserted.armed==0 && inserted.removed.isEmpty,"roster changes between scans")
         let swapped=TestLink()
-        verify(await swapped.run(.logout,d){_ in swapped.list=[b,a,c];return .approve} == .changed &&
-               swapped.armed==0,"reorder after review")
+        swapped.beforeVerification={ swapped.list=[b,a,c] }
+        verify(await swapped.run(.logout,d) == .changed &&
+               swapped.armed==0,"reorder between scans")
         let wrong=TestLink()
         wrong.promptOverride=b
-        verify(await wrong.run(.logout,d){_ in .approve} == .menu && !wrong.inputs.contains(.selectRemove) &&
+        verify(await wrong.run(.logout,d) == .menu && !wrong.inputs.contains(.selectRemove) &&
                !wrong.inputs.contains(.confirm),"different suffix on final dialog")
         let after=TestLink()
         after.afterConfirm={after.valid=false}
-        verify(await after.run(.logout,d){_ in .approve} == .incomplete(0) && after.removed.count==1,"interrupted result never resubmitted")
+        verify(await after.run(.logout,d) == .incomplete(0) && after.removed.count==1,"interrupted result never resubmitted")
         after.afterConfirm=nil
         for step:ProfileStep in [.right,.left,.inspect,.selectRemove,.confirm] {
             let test=TestLink()
             test.fail=step
-            let result=await test.run(.logout,d){_ in .approve}
+            let result=await test.run(.logout,d)
             verify(result == (step == .confirm ? .incomplete(0) : .canceled) && test.removed.isEmpty, "interruption at \(step)")
         }
         for binding in ProfileNavigator.bindings {
             let x=TestLink()
             x.info.keys.removeValue(forKey:binding)
-            verify(await x.run(.logout,d){_ in .approve} == .mapping && !x.active && x.inputs.isEmpty,"missing mapping")
+            verify(await x.run(.logout,d) == .mapping && !x.active && x.inputs.isEmpty,"missing mapping")
         }
         for phase in ["waiting","idle","connecting","stopping"] {
             let x=TestLink();x.info.phase=phase
-            verify(await x.run(.whitelist,d){_ in .approve} == .noStream && x.inputs.isEmpty,"inactive stream")
+            verify(await x.run(.whitelist,d) == .noStream && x.inputs.isEmpty,"inactive stream")
+            verify(await x.run(.logout,d) == .noStream && x.inputs.isEmpty && !x.active,"no passive logout without a stream")
         }
         let cloud=TestLink();cloud.info.console=false
-        verify(await cloud.run(.logout,d){_ in .approve} == .noStream && cloud.inputs.isEmpty,"no cloud")
+        verify(await cloud.run(.logout,d) == .noStream && cloud.inputs.isEmpty,"no cloud")
         let duplicate=TestLink();duplicate.list=[a,b,a]
-        verify(await duplicate.run(.logout,d){_ in .approve} == .changed && duplicate.removed.isEmpty,"duplicate cannot proceed")
+        verify(await duplicate.run(.logout,d) == .changed && duplicate.removed.isEmpty,"duplicate cannot proceed")
         let frozen=TestLink();frozen.freeze=true
-        verify(await frozen.run(.logout,d){_ in .approve} == .menu && frozen.inputs==[.right],"unchanged frame cannot trigger repeated moves")
+        verify(await frozen.run(.logout,d) == .menu && frozen.inputs==[.right],"unchanged frame cannot trigger repeated moves")
         let menu=TestLink()
         menu.page = .outside
         menu.menu = [.guide(.home,157,nil), .guide(.people,190,nil), .guide(.chats,190,nil),
@@ -207,9 +218,23 @@ private let console = "AAAABBBBCCCCDD"
         verify(await menu.run(.whitelist,d){_ in .cancel} == .canceled && menu.inputs.filter{$0 == .guide}.count==1 &&
                menu.inputs.suffix(3) == [.openAccounts,.right,.right] && !menu.inputs.contains(.inspect), "full read-only route")
         let blocked=TestLink();blocked.page = .prompt(c,remove:true)
-        verify(await blocked.run(.logout,d){_ in .approve} == .menu && blocked.inputs.isEmpty,"pre-existing dialog never confirmed")
+        verify(await blocked.run(.logout,d) == .menu && blocked.inputs.isEmpty,"pre-existing dialog never confirmed")
         let old=TestLink()
-        verify(await old.run(.logout,d){_ in _=store.save([b,c]);return .approve} == .changed && old.armed==0,"changed protection snapshot")
+        old.beforeVerification={ _=store.save([b,c]) }
+        verify(await old.run(.logout,d) == .changed && old.armed==0,"changed protection snapshot")
+        let changedSession=TestLink()
+        changedSession.beforeVerification={ changedSession.sessionGeneration+=1 }
+        verify(await changedSession.run(.logout,d) == .canceled && changedSession.armed==0 && changedSession.removed.isEmpty,
+               "new console stream cannot inherit removal")
+        let noList=TestLink()
+        noList.fixture="444455556666"
+        verify(await noList.run(.logout,d) == .reviewFirst && noList.inputs.isEmpty, "a different console needs its own list")
+        let emptyList=TestLink()
+        verify(await emptyList.run(.whitelist,d){_ in .save([])} == .saved(0) && emptyList.removed.isEmpty,
+               "intentionally saving an empty list never removes profiles")
+        let last=TestLink();last.list=[a]
+        verify(await last.run(.logout,d) == .incomplete(0) && last.removed == [a] && last.inputs.filter{$0 == .confirm}.count == 1,
+               "unverifiable last profile is never reported as success or retried")
         print("PASS profile checks:",checks)
     }
 }

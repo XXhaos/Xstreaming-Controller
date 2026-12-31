@@ -96,12 +96,11 @@ struct ProfileReview {
     var json: [String: Any] {
         ["nonce": nonce, "mode": purpose.rawValue, "tags": tags.map(\.label), "keep": keep.sorted(), "stale": stale]
     }
-    enum Choice: Equatable { case save(Set<Int>), approve, cancel }
+    enum Choice: Equatable { case save(Set<Int>), cancel }
     func choice(_ data: [String: Any]) -> Choice? {
-        guard data["nonce"] as? String == nonce, let action = data["action"] as? String else { return nil }
+        guard purpose == .whitelist, data["nonce"] as? String == nonce, let action = data["action"] as? String else { return nil }
         if action == "cancel", data.count == 2 { return .cancel }
-        if action == "approve", purpose == .logout, !targets.isEmpty, data.count == 2 { return .approve }
-        guard purpose == .whitelist, action == "save", data.count == 3,
+        guard action == "save", data.count == 3,
               let list = data["keep"] as? [NSNumber], list.count <= tags.count else { return nil }
         var checked = Set<Int>()
         for n in list {

@@ -1,18 +1,23 @@
 import Foundation
 
-/// The second click must belong to the same overlay generation and arrive
-/// before a monotonic deadline. Never infer a confirmation from clickCount.
-struct CloseConfirmation {
-    private var generation: Int?
+/// Both clicks must target the same action, overlay and player session.
+/// Only one action can be pending. Never infer consent from clickCount.
+struct ToolbarConfirmation {
+    enum Action { case close, logout }
+    private(set) var pending: Action?
+    private var overlay = 0
+    private var session = 0
     private var deadline: TimeInterval = 0
-    var armed: Bool { generation != nil }
-    mutating func cancel() { generation = nil; deadline = 0 }
-    mutating func click(_ id: Int, at now: TimeInterval) -> Bool {
-        if generation == id, now < deadline {
+    var armed: Bool { pending != nil }
+    mutating func cancel() { pending = nil; deadline = 0 }
+    mutating func click(_ action: Action, overlay id: Int, session epoch: Int, at now: TimeInterval) -> Bool {
+        if pending == action, overlay == id, session == epoch, now < deadline {
             cancel()
             return true
         }
-        generation = id
+        pending = action
+        overlay = id
+        session = epoch
         deadline = now + 3
         return false
     }

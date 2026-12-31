@@ -18,7 +18,7 @@ import WebKit
     private var mouseGeneration = 0
     private var holdTimer: Timer?
     private var lastHold: TimeInterval = 0
-    private var confirmation = CloseConfirmation()
+    private var confirmation = ToolbarConfirmation()
     private var batchCount = 0
     private var batchFailure: CaptureResult?
     private var pendingShots = 0
@@ -232,7 +232,10 @@ import WebKit
             guard playing, let original, self.link === original, generation == original.sessionGeneration,
                   original.info.ownerCanCapture else { caller.fail(.noStream); return }
             guard original.info.console else { caller.fail(.cloud); return }
-            guard !self.confirmation.armed else { caller.fail(.busy); return }
+            guard self.confirmation.pending != .close else { caller.fail(.busy); return }
+            // The owner command is a separate request, never a second click.
+            self.confirmation.cancel()
+            self.padPage.update(self.model())
             self.startProfiles(op == .logout ? .logout : .whitelist, active:original, caller:caller)
         }
     }
@@ -292,6 +295,7 @@ import WebKit
     }
 
     private func reviewProfiles(_ review: ProfileReview, nav: ProfileNavigator, id: Int, caller: FloorpLink?) async -> ProfileReview.Choice {
+        guard review.purpose == .whitelist, profileMode == .whitelist else { return .cancel }
         if let caller {
             guard caller.offerProfiles(review) else { return .cancel }
         } else {
@@ -608,7 +612,7 @@ import WebKit
          "console": info.console, "gameStage": gameStage ?? "", "accountStage": accountStage?.rawValue ?? "", "showingCode": panel?.showingCode == true,
          "profileMode":profileMode?.rawValue ?? "", "profileStage":profileStage?.rawValue ?? "",
          "profileBot":profileCaller != nil, "syncingCode": screenshots.syncingCode,
-         "armed": confirmation.armed, "capturing": pendingShots, "captureLimit": CaptureCoordinator.capacity, "notice": notice]
+         "armed": confirmation.pending == .close, "logoutArmed": confirmation.pending == .logout, "capturing": pendingShots, "captureLimit": CaptureCoordinator.capacity, "notice": notice]
     }
 
     private func updatePages() {
@@ -654,6 +658,19 @@ import WebKit
         }
     }
 
+    private func confirmed(_ action: ToolbarConfirmation.Action, overlay: Int, link: StreamLink) -> Bool {
+        let accepted = confirmation.click(action, overlay:overlay, session:link.sessionGeneration, at:now)
+        if !accepted {
+            padPage.update(model())
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.02) { [weak self] in
+                guard let self, !self.ending else { return }
+                self.confirmation.expire(at:self.now)
+                self.padPage.update(self.model())
+            }
+        }
+        return accepted
+    }
+
     private func padMessage(_ type: String, _ data: Any?) {
         switch type {
         case "ready": updatePages()
@@ -682,11 +699,23 @@ import WebKit
         case "whitelist", "logout", "cancelProfiles":
             guard let id=data as? Int, id == resetId, panel.isVisible, let link, link.foreground,
                   info.toolsAvailable, info.console, !ending else { return }
-            if type == "cancelProfiles" { cancelProfiles() }
-            else { startProfiles(type == "logout" ? .logout : .whitelist, active:link, caller:nil) }
+            if type == "cancelProfiles" { cancelProfiles(); return }
+            guard profileMode == nil else { return }
+            if type == "logout" {
+                guard info.canNavigate, !accountRunning, !panel.showingCode, !checkingProfiles,
+                      !checkingStop, stopCaller == nil, floorp == nil, !screenshots.busy,
+                      pendingShots == 0, lastHold == 0 else {
+                    confirmation.cancel()
+                    notify(local("请先结束当前操作并确认主机串流可用。","Finish the current task and check the console stream first."))
+                    return
+                }
+                guard confirmed(.logout, overlay:id, link:link) else { return }
+            } else { confirmation.cancel() }
+            startProfiles(type == "logout" ? .logout : .whitelist, active:link, caller:nil)
         case "hide", "capture", "closeStream", "apex", "gameQuit", "cancelGameQuit", "addAccount", "cancelAccount", "dismissCode":
             guard let id = data as? Int, id == resetId, panel.isVisible,
                   let link, link.foreground, info.toolsAvailable, !ending else { return }
+            if type != "closeStream" && confirmation.armed { confirmation.cancel(); padPage.update(model()) }
             if profileMode != nil && type != "closeStream" { return }
             if type == "cancelGameQuit" { cancelGameQuit(); return }
             if type == "apex" {
@@ -718,18 +747,11 @@ import WebKit
             if type == "hide" { toggleVisibility(); return }
             if type == "capture" { panel.clearCode(); capture(link); return }
             stopAccount()
-            if confirmation.click(id, at: now) {
+            if confirmed(.close, overlay:id, link:link) {
                 cancelOwnerShot()
                 clearNotice()
                 releaseAll()
                 link.disconnectAndQuit()
-            } else {
-                padPage.update(model())
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3.02) { [weak self] in
-                    guard let self, !self.ending else { return }
-                    self.confirmation.expire(at: self.now)
-                    self.padPage.update(self.model())
-                }
             }
         default: break
         }
@@ -1051,6 +1073,8 @@ import WebKit
                 self.info = next
                 if next.phase != old.phase || next.keys != old.keys || next.native != old.native ||
                     next.console != old.console || next.canNavigate != old.canNavigate {
+                    if self.confirmation.pending == .logout && (!next.canNavigate || !next.console ||
+                        next.keys != old.keys || next.native != old.native) { self.confirmation.cancel() }
                     if !next.canNavigate || next.keys != old.keys || next.native != old.native {
                         self.stopAccount()
                     }

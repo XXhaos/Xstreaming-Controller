@@ -1,14 +1,14 @@
-XStreaming Controller 1.2.10 (14) · 2026-12-31
-PASS TypeScript, 59 JavaScript tests, 171 Swift core checks, 310 capture checks
-PASS 231 companion checks, 16 large pipe replies, 99 flow checks, 238 account checks
-PASS 60 game exit, 49 Apex navigation and Vision, 84 console profile checks
-PASS 96 native panel and settings checks, portable and HeroUI page checks 63 each
+XStreaming Controller 1.3.0 (15) · 2026-12-31
+PASS TypeScript, 59 JavaScript tests, 182 Swift core checks, 310 capture checks
+PASS 247 companion checks, 16 large pipe replies, 99 flow checks, 238 account checks
+PASS 60 game exit, 49 Apex navigation and Vision, 97 console profile checks
+PASS 99 native panel and settings checks, portable and HeroUI page checks 63 each
 PASS 11 background checks, full-screen visibility, stacking, bounds and focus
 PASS 4 installed player replays, 65 gamepad packets each, no keyboard/mouse/pointer packets
-PASS paired script tests, 63 Xbox, 8 macOS background, 33 browser screenshot checks
-PASS Series S lobby > Menu > View > A > verified Apex title > Guide > verified quit
-PASS Series S recent and library starts, already-open detection and pre-login exit
-PASS installed toolbar, Telegram private photo receipt, WeType PNG and TIFF, prior source restored
-PASS local release signatures and native arm64, static x86_64, DMG mount and copy
-PASS stream disconnected, original client integrity unchanged
-See TEST-REPORT.md for the scope of live, previous-build and simulated tests.
+PASS paired script tests, 65 Xbox, 8 macOS background, 33 browser screenshot checks
+PASS paired Python and Swift socket tests, 5 direct results with no review, 1 whitelist edit
+PASS no-stream guard with real macOS application state, no Xbox connection
+PASS signed bundle and DMG checks, native arm64, static x86_64, original client integrity
+PASS installed settings and bot command menu readback
+No new live account removals or live Telegram logout commands in this release.
+See TEST-REPORT.md for scope and links to the prior console checks.

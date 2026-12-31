@@ -14,6 +14,7 @@ type Props = {
   resetId: number;
   editing?: boolean;
   armed?: boolean;
+  logoutArmed?: boolean;
   capturing?: number;
   captureLimit?: number;
   notice?: string;
@@ -41,7 +42,7 @@ function coordinates(e: PointerEvent<HTMLElement>, isStick: boolean): Point {
   };
 }
 
-export default function VirtualGamepad({ preferences, keys, preview, editing = false, resetId, onLayout, armed, capturing = 0, captureLimit = 3, notice, consoleStream, profileStage, profileMode, profileBot, profileReview, gameStage, accountStage, showingCode, syncingCode }: Props) {
+export default function VirtualGamepad({ preferences, keys, preview, editing = false, resetId, onLayout, armed, logoutArmed, capturing = 0, captureLimit = 3, notice, consoleStream, profileStage, profileMode, profileBot, profileReview, gameStage, accountStage, showingCode, syncingCode }: Props) {
   const accountLabel = showingCode ? "dismiss_code" : syncingCode ? "code_progress" : accountStage ? "cancel" : "account";
   const root = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -147,7 +148,7 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
       return [r.left, r.top, r.width, r.height];
     });
     post("regions", regions);
-  }, [size, preferences, preview, editing, visible, dragged, resetId, profileMode, profileReview, armed]);
+  }, [size, preferences, preview, editing, visible, dragged, resetId, profileMode, profileReview, armed, logoutArmed]);
 
   const mappedKey = (action: Action) => !available.current || !!available.current[action];
 
@@ -349,12 +350,13 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
       </button>
       {(["whitelist","logout"] as const).map(mode => {
         const busy = profileMode === mode;
-        const text = busy ? "cancel" : mode;
+        const confirming = mode === "logout" && !!logoutArmed && !busy;
+        const text = busy ? "cancel" : confirming ? "confirm_logout" : mode;
         return <button key={mode} type="button" tabIndex={-1} data-pad-tool={mode}
           disabled={preview || !consoleStream || !!accountStage || !!gameStage || !!showingCode || !!syncingCode ||
             capturing > 0 || (!!profileMode && !busy)}
-          aria-label={t(text)} aria-busy={busy}
-          title={t(preview || !consoleStream ? "home_only" : busy ? "cancel_hint" : mode === "whitelist" ? "whitelist_hint" : "logout_hint")}
+          aria-label={t(text)} aria-busy={busy} data-armed={confirming}
+          title={t(preview || !consoleStream ? "home_only" : busy ? "cancel_hint" : mode === "whitelist" ? "whitelist_hint" : confirming ? "confirm_logout_hint" : "logout_hint")}
           onMouseDown={e => e.preventDefault()} onClick={() => {
             if (preview || !consoleStream) return;
             reset();
@@ -362,7 +364,7 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
           }}>
           {busy ? <span className="vg-sync" aria-hidden="true"/> :
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              {mode === "whitelist" ? <path d="M12 2c3 2.2 6 3 9 3.7V12c0 4.7-4 8-9 10-5-2-9-5.3-9-10V5.7C6 5 9 4.2 12 2ZM8 12l3 3 5-6"/> :
+              {confirming ? <path d="M12 3 2 21h20L12 3zm0 6v5m0 3v.3"/> : mode === "whitelist" ? <path d="M12 2c3 2.2 6 3 9 3.7V12c0 4.7-4 8-9 10-5-2-9-5.3-9-10V5.7C6 5 9 4.2 12 2ZM8 12l3 3 5-6"/> :
                 <><circle cx="9" cy="7" r="4"/><path d="M2 21v-2c0-4 3.5-6 7-6 1.5 0 2.4.2 3.4.7M15.5 14.5l6 6m0-6-6 6"/></>}
             </svg>}
           <span>{t(text)}</span>
@@ -378,8 +380,8 @@ export default function VirtualGamepad({ preferences, keys, preview, editing = f
       </button>
     </div>}
     {!preview && profileReview && <ProfileReview key={profileReview.nonce} proposal={profileReview}/>}
-    {!preview && !showingCode && !profileReview && (notice || armed || accountStage || gameStage || profileStage) &&
-      <output className="vg-toast" role="status">{armed ? t("confirm_hint") :
+    {!preview && !showingCode && !profileReview && (notice || armed || logoutArmed || accountStage || gameStage || profileStage) &&
+      <output className="vg-toast" role="status" data-warning={!!logoutArmed}>{logoutArmed ? t("confirm_logout_hint") : armed ? t("confirm_hint") :
         profileStage ? t(profileBot && profileStage === "reviewingProfiles" ? "botReview" : profileStage) :
         gameStage ? t(gameStage) : accountStage ? t(accountStage) : notice}</output>}
     {preview && !editing && <output className="vg-readout" data-active={!!readout}>

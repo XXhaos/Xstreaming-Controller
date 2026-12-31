@@ -27,7 +27,8 @@ final class FloorpLink: @unchecked Sendable {
             case .upload: return "XSC1 UPLOAD\n"
             case .gameQuit: return "XSC1 QUITGAME\n"
             case .whitelist: return "XSC1 WHITELIST\n"
-            case .logout: return "XSC1 LOGOUT\n"
+            // Never interpret a legacy preview request as direct removal.
+            case .logout: return "XSC2 LOGOUT\n"
             }
         }
     }
@@ -141,7 +142,7 @@ final class FloorpLink: @unchecked Sendable {
     private var sentReview = false
     private var profileBytes = Data()
     func offerProfiles(_ proposal: ProfileReview) -> Bool {
-        guard !sentReview, alive, operation == (proposal.purpose == .whitelist ? .whitelist : .logout),
+        guard !sentReview, alive, operation == .whitelist, proposal.purpose == .whitelist,
               let body = try? JSONSerialization.data(withJSONObject:proposal.json), body.count <= 8192 else { return false }
         var bytes = Data("REVIEW ".utf8)
         bytes.append(body); bytes.append(10)
