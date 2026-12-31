@@ -131,7 +131,7 @@ function Controller() {
       </div>
     </section>
     {unbound.length > 0 && <div className="notice">{choose("以下控件未在原版键盘映射中绑定", "Unbound in XStreaming’s keyboard mapping")} · {unbound.join(", ")}</div>}
-    <footer>{choose("“截屏”会通过微信输入法复制原图，并向已配对的 Telegram 私聊发送照片。手动获取登录码只在本机处理。退出游戏前请先存档。先保存白名单。3 秒内点两次“退出登录”会移除非白名单资料，私聊 /logout 直接执行。点两次“关闭”会断开串流并退出原版。", "Capture copies the original via WeType and sends a photo to your paired Telegram chat. Manual sign-in codes stay local. Save before quitting a game. Set your whitelist first. Click Remove profiles twice in 3 seconds to remove unprotected profiles. Private /logout runs immediately. Double-click Close to disconnect and quit XStreaming.")}</footer>
+    <footer>{choose("“截屏”会通过微信输入法复制原图，新版 Bot 会将照片与说明分开发送。手动获取登录码只在本机处理。退出游戏前请先存档。先保存白名单。3 秒内点两次“退出登录”会移除非白名单资料，私聊 /logout 直接执行。点两次“关闭”会断开串流并退出原版。", "Capture copies the original via WeType and a paired, up-to-date bot sends the photo and status separately. Manual sign-in codes stay local. Save before quitting a game. Set your whitelist first. Click Remove profiles twice in 3 seconds to remove unprotected profiles. Private /logout runs immediately. Double-click Close to disconnect and quit XStreaming.")}</footer>
   </main>;
 }
 

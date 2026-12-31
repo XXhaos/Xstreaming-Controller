@@ -29,6 +29,7 @@ enum ProfileResult: Error, Equatable {
         case .canceled:return ("账号操作已取消。","Account operation canceled.")
         case .timeout:return ("账号操作超时，请核对主机。","Profile operation timed out. Check the console.")
         case .storage:return ("未能保存白名单，请重试。","Could not save the whitelist.")
+        case .incomplete(0):return ("移除结果未确认，账号可能已经移除。请打开“白名单”核对剩余资料，不要重复移除。","Removal could not be verified. Check the remaining profiles in Whitelist before taking further action.")
         case .incomplete(let n):return ("已核实移除 \(n) 个，操作未全部确认。请查看主机，不会重试。","\(n) removals verified. Check the console. No automatic retry.")
         }
     }
@@ -133,14 +134,17 @@ enum ProfileResult: Error, Equatable {
         throw ProfileResult.changed
     }
 
-    private func enterList(_ original: ProfileScreen) async throws -> ProfileCard {
+    // A removal can return to any Settings tile or close Settings entirely.
+    // Re-entry only opens the list. It never selects a profile, arms another
+    // removal or retries the destructive confirmation.
+    private func enterList(_ original: ProfileScreen, reviewing: Bool = false) async throws -> ProfileCard {
         var page = original
         var tabs = Set<GuidePage>()
         for _ in 0..<32 {
             let from = page
             switch from {
             case .cards(let card):return card
-            case .outside where presses == 0:
+            case .outside where presses == 0 || (reviewing && submitted):
                 try await press(.guide,at:from)
                 page = try await observe(seconds:35) { if case .guide = $0 { return true }; return false }
             case .guide(let tab,let row,let target):
@@ -174,7 +178,22 @@ enum ProfileResult: Error, Equatable {
             case .grid(let col,let row):
                 if col == 1 && row == 3 {
                     try await press(.openAccounts,at:from,row:467)
-                    page = try await observe(seconds:12) { if case .cards = $0 { return true }; return false }
+                    let opened = clock()
+                    page = try await observe(seconds:12) {
+                        if case .cards = $0 { return true }
+                        // Settings sometimes ignores input while the account
+                        // database is refreshing. Only a fresh, unchanged tile
+                        // after a grace period permits the focus check below.
+                        return reviewing && self.clock() - opened >= 4 && $0 == from
+                    }
+                    if page == from {
+                        try await press(.up,at:from)
+                        let above = try await observe { $0 == .grid(1,2) }
+                        try await press(.down,at:above)
+                        let back = try await observe { $0 == from }
+                        try await press(.openAccounts,at:back,row:467)
+                        page = try await observe(seconds:12) { if case .cards = $0 { return true }; return false }
+                    }
                 } else {
                     try await press(col == 0 ? .right : .down,at:from)
                     let expected = ProfileScreen.grid(1,col == 0 ? row : row+1)
@@ -228,6 +247,41 @@ enum ProfileResult: Error, Equatable {
         _ = try await observe { $0 == choice }
         guard store.value == protected else { throw ProfileResult.changed }
         try await press(.confirm,at:choice,row:518)
+    }
+
+    private func remainingRoster(_ expected: Set<XboxTag>, store: ProfileStore,
+                                 protected: Set<String>) async throws -> ([XboxTag], ProfileCard) {
+        guard submitted, !expected.isEmpty, store.value == protected else { throw ProfileResult.changed }
+        let start = clock()
+        func plausible(_ card: ProfileCard) -> Bool {
+            // Adjacent portraits can linger during the carousel animation.
+            // Do not navigate on a stale edge or count a missing account yet.
+            expected.contains(card.tag) && (card.left || card.right) == (expected.count > 1)
+        }
+        let landing = try await observe(seconds:22) { page in
+            let elapsed = self.clock() - start
+            switch page {
+            case .cards(let card): return plausible(card)
+            case .grid, .sidebar, .guide: return elapsed >= 0.65
+            case .outside: return elapsed >= 2.5
+            case .unknown, .prompt: return false
+            }
+        }
+        guard store.value == protected else { throw ProfileResult.changed }
+        var initial = try await enterList(landing,reviewing:true)
+        if !plausible(initial) {
+            let settled = try await observe(seconds:8) {
+                if case .cards(let card) = $0 { return plausible(card) }
+                return false
+            }
+            guard case .cards(let card) = settled else { throw ProfileResult.changed }
+            initial = card
+        }
+        let (roster,last) = try await scan(from:initial)
+        guard roster.count == expected.count, Set(roster) == expected,
+              Set(roster.map(store.id)).isSuperset(of:protected), store.value == protected,
+              await valid(), store.value == protected else { throw ProfileResult.changed }
+        return (roster,last)
     }
 
     private func execute(_ mode: ProfilePurpose, _ store: ProfileStore,
@@ -286,17 +340,7 @@ enum ProfileResult: Error, Equatable {
             }
             try await remove(card,protected:protected,store:store)
             let remaining = Set(current).subtracting([tag])
-            guard !remaining.isEmpty else { return .incomplete(completed) }
-            let after = try await observe(seconds:15) {
-                switch $0 {
-                case .cards(let c):return remaining.contains(c.tag)
-                case .grid(1,3):return true
-                default:return false
-                }
-            }
-            let next = try await enterList(after)
-            (current,card) = try await scan(from:next)
-            guard Set(current) == remaining, Set(current.map(store.id)).isSuperset(of:protected) else { return .incomplete(completed) }
+            (current,card) = try await remainingRoster(remaining,store:store,protected:protected)
             completed += 1
             submitted = false
             // Count only after re-reading the remaining roster, never on A.

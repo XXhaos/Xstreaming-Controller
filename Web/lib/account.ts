@@ -122,7 +122,7 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
   let pending = 0, active = 0, until = 0, tapping = false;
   let gameMode = false, inOptions = false, guideSent = false, postGuide = false, sawMenu = false;
   let lastCenter: Uint8ClampedArray | undefined;
-  let profiles: {write: boolean; armed: boolean; remaining: number; prompt: number; settings: boolean} | undefined;
+  let profiles: {write: boolean; armed: boolean; remaining: number; prompt: number; settings: boolean; reviewGuide: boolean} | undefined;
   let proof: Uint8ClampedArray | undefined;
   const currentTitle = () => {
     const t = (window as Window & { _xboxTitleId?: unknown })._xboxTitleId;
@@ -251,7 +251,7 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
       if (state.playerState !== "started" || state.type !== "home" || !state.target || state.id !== session) return "wait";
       video = element; source = media; sessionId = session;
       gameMode = game;
-      if (mode === 1 || mode === 2) profiles = {write:mode === 2,armed:false,remaining:0,prompt:0,settings:false};
+      if (mode === 1 || mode === 2) profiles = {write:mode === 2,armed:false,remaining:0,prompt:0,settings:false,reviewGuide:false};
       if (game) {
         initialTitle = currentTitle();
         if (mode === 3 && initialTitle && initialTitle !== apexTitle) return reject();
@@ -311,7 +311,7 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
     if (special) {
       if (!next || !apex || selections || (index === 14 && !sawMenu)) return false;
     } else if (profiles) {
-      if (row < 0 || row > 660 || (index === 0 && (taps !== 0 || row !== 0))) return false;
+      if (row < 0 || row > 660 || (index === 0 && (row !== 0 || (taps !== 0 && !profiles.reviewGuide)))) return false;
       if (index === 6 && (profiles.settings || row < 290 || row > 520)) return false;
       if (index === 7 && row !== 467) return false;
       if (index >= 8 && index <= 10) {
@@ -331,16 +331,25 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
       // A failed/unknown reply after pad.apply is never retried.
       const same = special ? sameApexFrame(proof,check.proof,index,row) : profile ? sameProfileFrame(proof,check.proof,index,row) : center ? !!lastCenter && !!check.center && sameMenu(lastCenter, check.center, row, true) &&
         sameMenu(lastCenter, check.center, 0, true) : sameMenu(last, check.pixels, row);
-      if (performance.now() - stamp > 1350 || (index !== 0 && !same)) {
+      // A post-removal Guide is allowed once and only on an unchanged frame.
+      if (performance.now() - stamp > 1350 || ((index !== 0 || (profile && taps > 0)) && !same)) {
         last = undefined;
         return "refresh";
       }
       last = undefined;
       tapping = true; taps++;
       if (profiles) {
+        if (index === 0 || index === 6 || index === 7 || index === 8) profiles.reviewGuide = false;
         if (index === 6) profiles.settings = true;
         if (index === 8 || index === 9) profiles.prompt++;
-        if (index === 10) { profiles.prompt = 0; profiles.remaining--; }
+        if (index === 10) {
+          profiles.prompt = 0;
+          profiles.remaining--;
+          // The console can dismiss Settings on removal. Reopening it
+          // never replenishes the original, bounded confirmation count.
+          profiles.reviewGuide = true;
+          profiles.settings = false;
+        }
         if (index === 11) profiles.prompt = 0;
       }
       if (special && apex && next) {

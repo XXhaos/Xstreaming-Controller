@@ -731,6 +731,37 @@ test("Removal needs explicit arming, exact steps and an unchanged prompt before 
   }
 });
 
+test("One confirmed removal can reopen Settings for a recount without renewing any deletion",async()=>{
+  for (const kernel of ["Web","Native"]) {
+    const s=withAccount(kernel), b=s.bridge;
+    try {
+      assert.ok(await b.beginProfiles(10,2));
+      const frame=()=>{s.advance();b.status(false);assert.ok(b.accountFrame(10))};
+      const step=async(i,y=0)=>{frame();return b.profileStep(10,i,y)};
+      assert.equal(await step(0),true);
+      assert.equal(await step(6,400),true);
+      assert.equal(await step(7,467),true);
+      frame();assert.equal(await b.armProfiles(10,1),true);
+      assert.equal(await step(0),false);
+      assert.equal(await step(6,400),false);
+      assert.equal(await step(8,510),true);
+      assert.equal(await step(9,518),true);
+      assert.equal(await step(0),false);
+      assert.equal(await step(10,518),true);
+      frame();s.proof.fill(255);
+      assert.equal(await b.profileStep(10,0,0),"refresh");
+      assert.equal(await step(0),true);
+      assert.equal(await step(0),false);
+      assert.equal(await step(6,400),true);
+      assert.equal(await step(6,400),false);
+      assert.equal(await step(7,467),true);
+      assert.equal(await step(8,510),false);
+      assert.equal(await step(10,518),false);
+      frame();assert.equal(await b.armProfiles(10,1),false);
+    } finally {s.stop()}
+  }
+});
+
 test("Changed consoles, untrusted modes and cloud streams never get profile privileges", async()=>{
   for(const mode of [undefined,-1,3,"2",true]){
     const s=withAccount();

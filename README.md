@@ -2,13 +2,13 @@
 
 用 Mac 的鼠标或触控板操作 Xbox。控制器以半透明手柄覆盖在原版 XStreaming 的串流画面上，支持拖动摇杆、截取纯游戏画面和获取主机登录码。
 
-**v1.3.1** · macOS 13 及以上 · Apple 芯片与 Intel 通用版 · 兼容目标为 XStreaming Desktop 1.13.0
+**v1.3.2** · macOS 13 及以上 · Apple 芯片与 Intel 通用版 · 兼容目标为 XStreaming Desktop 1.13.0
 
-**下载**　本版的独立安装包为 `XStreaming-Controller-1.3.1-universal.dmg`。正常安装只需要这个文件。
+**下载**　本版的独立安装包为 `XStreaming-Controller-1.3.2-universal.dmg`。正常安装只需要这个文件。
 
-**本版变化**　配套 Bot 收到 `/logout`、`/quit` 或 `/whitelist` 后，先发一条消息，随后在原消息中更新进度、白名单选择和最终结果。完整进度需要同时更新控制器和配套脚本。[查看示例](docs/FLOORP.md#任务进度)
+**本版变化**　新版 Bot 将 Xbox 截屏和状态文字分开发送，方便保存照片。移除账号后若回到设置或主页，控制器会重新读取名单，核实数量。请一并更新配套脚本。[查看示例](docs/FLOORP.md#任务进度)
 
-[版本说明与校验](docs/releases/v1.3.1.md) · [使用指南](docs/USAGE.md) · [输入与隐私](ARCHITECTURE.md) · [测试报告](TEST-REPORT.md) · [修改记录](CHANGELOG.md)
+[版本说明与校验](docs/releases/v1.3.2.md) · [使用指南](docs/USAGE.md) · [输入与隐私](ARCHITECTURE.md) · [测试报告](TEST-REPORT.md) · [修改记录](CHANGELOG.md)
 
 ![控制器预览，顶部依次为显示或隐藏、截屏、获取登录码、APEX、退出游戏、白名单、退出登录和关闭，右上角为打开 XStreaming](docs/images/controller-preview.png)
 
@@ -21,7 +21,7 @@
 
 从 v1.1.0 升级可保留手柄布局、语言和原版键盘映射。手动打开仍由你选择串流目标，原版自动连接偏好保持不变。已经单独启动原版时，需确认重新打开才能建立专用管道。
 
-应用使用本地临时签名，未经 Apple 公证。请核对[文件摘要](docs/releases/v1.3.1.md#安装与完整性)。若系统拦截，可参阅 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)，也可[从源码构建](docs/BUILD.md)。无需关闭 Gatekeeper 或 SIP。
+应用使用本地临时签名，未经 Apple 公证。请核对[文件摘要](docs/releases/v1.3.2.md#安装与完整性)。若系统拦截，可参阅 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)，也可[从源码构建](docs/BUILD.md)。无需关闭 Gatekeeper 或 SIP。
 
 ## 顶部工具栏
 
@@ -81,7 +81,7 @@
 
 ## 微信输入法与截屏
 
-使用跨设备复制前，请在 Mac 上启用微信输入法并完成设备配对。控制器在后台确认该输入源已激活，再写入通用剪贴板。每次写入后约等 3 秒，最后恢复原输入源。控制器不将图片保存到磁盘。配对后，工具栏截屏也会以照片形式发到本人 Telegram 私聊，可从照片菜单直接存入相册。Telegram 可能压缩图片。Telegram 接收与微信输入法同步分别反馈，手机端仍需自行核对。
+使用跨设备复制前，请在 Mac 上启用微信输入法并完成设备配对。控制器在后台确认该输入源已激活，再写入通用剪贴板。每次写入后约等 3 秒，最后恢复原输入源。控制器不将图片保存到磁盘。配对后，点「截屏」或发送 `/xbox_screenshot` 都会收到一张无配文的照片，可从照片菜单直接存入相册。下一条文字消息说明微信输入法与剪贴板状态。Telegram 可能压缩图片。Telegram 接收与微信输入法同步分别反馈，手机端仍需自行核对。
 
 菜单栏手柄图标下的「最近截屏」可以查看最近 5 次结果。[查看截屏流程与异常处理](docs/USAGE.md#微信输入法与截屏)
 

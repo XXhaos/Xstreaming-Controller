@@ -1,18 +1,20 @@
-XStreaming Controller 1.3.1 (16) · 2026-12-31
-PASS TypeScript, 59 JavaScript tests, 182 Swift core checks, 310 capture checks
+XStreaming Controller 1.3.2 (17) · 2026-12-31
+PASS TypeScript, 60 JavaScript tests, 182 Swift core checks, 310 capture checks
 PASS 258 companion checks, 16 large pipe replies, 99 flow checks, 238 account checks
-PASS 60 game exit, 49 Apex navigation and Vision, 106 console profile checks
+PASS 60 game exit, 49 Apex navigation and Vision, 137 console profile checks
 PASS 99 native panel and settings checks, portable and HeroUI page checks 63 each
 PASS 12 background checks, full-screen visibility, stacking, bounds and focus
 PASS 4 installed player replays, 65 gamepad packets each, zero keyboard/mouse/pointer packets
-PASS 124 paired script tests covering 83 Xbox, 8 macOS background and 33 browser screenshot cases
-PASS Swift/Python socket integration, 6 logout, 4 Apex quit and 5 whitelist progress frames
-PASS one message per simulated task, in-place selection, final result and keyboard removal
-PASS Telegram SDK serialization with intercepted transport and normal edit cadence with simulated delivery
-PASS real macOS no-stream state for all three commands, no console connection or listener
-PASS 15 Telegram commands read back after an idle bot restart, no real chat messages sent
+PASS 129 companion script tests covering 88 Xbox, 8 macOS background and 33 browser screenshot cases
+PASS synthetic Vision checks for account tile, side rail and ambiguous settings focus
+PASS 6 Swift/Python socket scenarios with simulated console responses and intercepted Telegram SDK
+PASS single verified removal after Settings, Home or ignored list opening, no repeat confirmation
+PASS unresolved removal reports an unknown outcome instead of an incorrect zero
+PASS toolbar and command send an uncaptioned photo followed by standalone text
+PASS delayed or failed notices do not invalidate the photo receipt or cause a second upload
+PASS 15 Telegram commands read back after a quiet bot restart, private upload socket ready
 PASS clean offline source installation, typecheck, unit tests and four identical web assets
 PASS all 13 installed files match the DMG, native arm64 and static x86_64 checks
 PASS original XStreaming application and tracked reference client files unchanged
-No live Xbox, account removal, game exit or private Telegram delivery test in this update.
+No new Xbox stream, actual account removal, phone sync or private Telegram delivery test in this update.
 See TEST-REPORT.md for scope and links to earlier live console tests.
