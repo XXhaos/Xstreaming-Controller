@@ -4,6 +4,8 @@ import AppKit
 
 final class FloorpLink: @unchecked Sendable {
     enum Operation { case signIn, stop, screenshot, upload, gameQuit, whitelist, logout }
+    var progress = [TaskProgress]()
+    func report(_ update: TaskProgress) { progress.append(update) }
     func offerProfiles(_ proposal: ProfileReview) -> Bool { false }
     func readProfileChoice(_ proposal: ProfileReview) -> ProfileReview.Choice? { .cancel }
     func profilesFinished(_ result: ProfileResult) { fatalError("Unexpected profile action") }
@@ -218,6 +220,8 @@ private struct FixtureSources: SourceSwitching {
         await waitUntil { !link.foreground && !controller.panel.isVisible }
         let game = requestGameQuit()
         await waitUntil { pipe.gameStarts == 1 }
+        precondition(game.progress == [.findingGame])
+        print("PASS the active game task reports progress before cancellation")
         let gameMenu = NSMenu()
         controller.menuNeedsUpdate(gameMenu)
         guard let cancel = gameMenu.items.first, let cancelAction = cancel.action,
@@ -236,7 +240,7 @@ private struct FixtureSources: SourceSwitching {
         precondition(home.refusedIdle && pipe.starts == 1 && pipe.captures == 2 && board.changeCount == before)
         let gameHome = requestGameQuit()
         await waitUntil { !gameHome.alive }
-        precondition(gameHome.refusedIdle && pipe.gameStarts == 1 && pipe.exits == 0)
+        precondition(gameHome.progress.isEmpty && gameHome.refusedIdle && pipe.gameStarts == 1 && pipe.exits == 0)
         pipe.onExit?()
         let gameIdle = requestGameQuit()
         await waitUntil { !gameIdle.alive }

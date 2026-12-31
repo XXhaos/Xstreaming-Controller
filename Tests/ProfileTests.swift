@@ -29,6 +29,7 @@ private let console = "AAAABBBBCCCCDD"
     var fixture = console
     var previous: ProfileScreen?
     var stages = [ProfileNavigator.Stage]()
+    var reports = [TaskProgress]()
     var beforeVerification: (() -> Void)?
     var afterConfirm: (() -> Void)?
     func beginProfiles(_ id:Int,_ generation:Int,write:Bool) async -> String? {
@@ -80,6 +81,7 @@ private let console = "AAAABBBBCCCCDD"
                   self.stages.append(stage)
                   if stage == .verifyingProfiles { self.beforeVerification?() }
               },
+              report:{ self.reports.append($0) },
               recognize:{ _ in self.readCount+=1;self.clock+=0.055;return self.page ?? self.card() },
               pause:{self.clock+=Double($0)/1000},clock:{self.clock})
         return await nav.run(purpose) { answer($0) }
@@ -137,6 +139,8 @@ private let console = "AAAABBBBCCCCDD"
             return review.choice(["nonce":review.nonce,"action":"save","keep":[0,1]])!
         }
         verify(saved == .saved(2) && reader.removed.isEmpty && !reader.mode,"whitelist has no delete permission")
+        verify(reader.reports == [.settings,.reading,.read(1),.read(2),.read(3),.saving],
+               "whitelist reports only real reads and saving")
         verify(store.value == Set([store.id(a),store.id(b)]),"multiple keep")
         verify(ProfileStore(console:console.lowercased(),defaults:d)?.value == store.value,"persistent console binding")
         verify(ProfileStore(console:"111122223333",defaults:d)?.value == nil,"separate consoles")
@@ -161,12 +165,16 @@ private let console = "AAAABBBBCCCCDD"
             x.index=2
             let status = await x.run(.logout,d)
             verify(x.stages == [.openingSettings,.readingProfiles,.verifyingProfiles,.removingProfiles],"direct request skips only interactive review")
+            verify(x.reports == [.settings,.reading,.read(1),.read(2),.read(3),
+                .logout(done:0,total:2),.logout(done:1,total:2),.logout(done:2,total:2)],
+                "count actual targets, never recount during verification")
             verify(status == .removed(2) && x.list == [b] && Set(x.removed)==Set([a,c]),"verified removal, protected suffix and changed positions")
             verify(x.inputs.filter{$0 == .confirm}.count == 2 && x.finishCount==1 && !x.active,"one confirmation per account and cleanup")
         }
         let alone=TestLink()
         alone.list=[b]
         verify(await alone.run(.logout,d){_ in fatalError()} == .allProtected && alone.inputs.isEmpty,"nothing to remove")
+        verify(alone.reports == [.settings,.reading,.read(1)],"no invented target for protected roster")
         let missing=TestLink()
         missing.list=[a,c]
         verify(await missing.run(.logout,d){_ in fatalError()} == .reviewFirst && missing.removed.isEmpty,"unknown or changed protected ID")
@@ -185,7 +193,13 @@ private let console = "AAAABBBBCCCCDD"
         let after=TestLink()
         after.afterConfirm={after.valid=false}
         verify(await after.run(.logout,d) == .incomplete(0) && after.removed.count==1,"interrupted result never resubmitted")
+        verify(after.reports.last == .logout(done:0,total:2), "a submitted but unverified action never increments the count")
         after.afterConfirm=nil
+        let partial=TestLink()
+        partial.afterConfirm={if partial.removed.count==2 { partial.valid=false }}
+        verify(await partial.run(.logout,d) == .incomplete(1) && partial.reports.last == .logout(done:1,total:2),
+               "partial result preserves only independently verified removals")
+        partial.afterConfirm=nil
         for step:ProfileStep in [.right,.left,.inspect,.selectRemove,.confirm] {
             let test=TestLink()
             test.fail=step
@@ -235,6 +249,9 @@ private let console = "AAAABBBBCCCCDD"
         let last=TestLink();last.list=[a]
         verify(await last.run(.logout,d) == .incomplete(0) && last.removed == [a] && last.inputs.filter{$0 == .confirm}.count == 1,
                "unverifiable last profile is never reported as success or retried")
+        verify(emptyList.reports.last == .saving && last.reports.last == .logout(done:0,total:1),
+               "saving a selection and removing the last profile have separate progress")
+        verify(first.reports.isEmpty && noList.reports.isEmpty, "missing records never report removal")
         print("PASS profile checks:",checks)
     }
 }

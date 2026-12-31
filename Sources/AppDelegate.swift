@@ -271,6 +271,9 @@ import WebKit
                 guard let self, self.accountID == id else { return }
                 self.profileStage=stage
                 self.updatePages()
+            },report:{ [weak self] update in
+                guard let self, self.accountID == id, self.profileCaller === caller else { return }
+                caller?.report(update)
             })
             let warm = await AccountShortcut.prepare().value
             guard let self, self.accountID == id, !Task.isCancelled else { return }
@@ -415,6 +418,7 @@ import WebKit
         accountGeneration = generation
         gameCaller = caller
         gameStage = "finding_game"
+        caller?.report(.findingGame)
         updatePages()
         accountTask = Task { @MainActor [weak self, weak active] in
             guard let active else { return }
@@ -429,10 +433,12 @@ import WebKit
                 progress: { [weak self] committed in
                     guard let self, self.accountID == id, committed else { return }
                     self.gameStage = "checking_exit"
+                    caller?.report(.checkingExit)
                     self.updatePages()
                 },apexProgress:{ [weak self] signingOut in
                     guard let self,self.accountID==id else{return}
                     self.gameStage=signingOut ? "signing_out_apex" : "rechecking_apex"
+                    caller?.report(signingOut ? .signingOutApex : .recheckingApex)
                     self.updatePages()
                 })
             guard let self, !self.ending, self.accountID == id, self.link === active, !Task.isCancelled else { return }

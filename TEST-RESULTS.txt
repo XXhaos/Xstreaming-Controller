@@ -1,14 +1,18 @@
-XStreaming Controller 1.3.0 (15) · 2026-12-31
+XStreaming Controller 1.3.1 (16) · 2026-12-31
 PASS TypeScript, 59 JavaScript tests, 182 Swift core checks, 310 capture checks
-PASS 247 companion checks, 16 large pipe replies, 99 flow checks, 238 account checks
-PASS 60 game exit, 49 Apex navigation and Vision, 97 console profile checks
+PASS 258 companion checks, 16 large pipe replies, 99 flow checks, 238 account checks
+PASS 60 game exit, 49 Apex navigation and Vision, 106 console profile checks
 PASS 99 native panel and settings checks, portable and HeroUI page checks 63 each
-PASS 11 background checks, full-screen visibility, stacking, bounds and focus
-PASS 4 installed player replays, 65 gamepad packets each, no keyboard/mouse/pointer packets
-PASS paired script tests, 65 Xbox, 8 macOS background, 33 browser screenshot checks
-PASS paired Python and Swift socket tests, 5 direct results with no review, 1 whitelist edit
-PASS no-stream guard with real macOS application state, no Xbox connection
-PASS signed bundle and DMG checks, native arm64, static x86_64, original client integrity
-PASS installed settings and bot command menu readback
-No new live account removals or live Telegram logout commands in this release.
-See TEST-REPORT.md for scope and links to the prior console checks.
+PASS 12 background checks, full-screen visibility, stacking, bounds and focus
+PASS 4 installed player replays, 65 gamepad packets each, zero keyboard/mouse/pointer packets
+PASS 124 paired script tests covering 83 Xbox, 8 macOS background and 33 browser screenshot cases
+PASS Swift/Python socket integration, 6 logout, 4 Apex quit and 5 whitelist progress frames
+PASS one message per simulated task, in-place selection, final result and keyboard removal
+PASS Telegram SDK serialization with intercepted transport and normal edit cadence with simulated delivery
+PASS real macOS no-stream state for all three commands, no console connection or listener
+PASS 15 Telegram commands read back after an idle bot restart, no real chat messages sent
+PASS clean offline source installation, typecheck, unit tests and four identical web assets
+PASS all 13 installed files match the DMG, native arm64 and static x86_64 checks
+PASS original XStreaming application and tracked reference client files unchanged
+No live Xbox, account removal, game exit or private Telegram delivery test in this update.
+See TEST-REPORT.md for scope and links to earlier live console tests.

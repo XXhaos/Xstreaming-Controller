@@ -31,6 +31,17 @@ final class FloorpLink: @unchecked Sendable {
             case .logout: return "XSC2 LOGOUT\n"
             }
         }
+
+        // Same fixed width as the corresponding result-only frame. Old bots
+        // must never receive extra lines or have to retry a command.
+        var progressFrame: String? {
+            switch self {
+            case .gameQuit: return "XSC2 QUITGAME\n"
+            case .whitelist: return "XSC2 WHITELIST\n"
+            case .logout: return "XSC3 LOGOUT\n"
+            default: return nil
+            }
+        }
     }
     enum GameReply: String { case closed = "GAME_CLOSED", noneRunning = "NO_RUNNING_GAME", apexClosed = "APEX_CLOSED" }
     enum StopReply: String { case stopped = "STOPPED", quit = "QUIT", idle = "IDLE" }
@@ -41,7 +52,9 @@ final class FloorpLink: @unchecked Sendable {
     let operation: Operation
     private var fd: Int32
     private let deadline: TimeInterval
-    private init(_ fd: Int32, operation: Operation) {
+    private let wantsProgress: Bool
+    private init(_ fd: Int32, operation: Operation, wantsProgress: Bool) {
+        self.wantsProgress = wantsProgress
         self.fd = fd
         self.operation = operation
         deadline = ProcessInfo.processInfo.systemUptime + (operation == .stop ? 43 : operation == .signIn ? 192 : (operation == .whitelist || operation == .logout) ? 435 : operation == .gameQuit ? 182 : 80)
@@ -130,12 +143,42 @@ final class FloorpLink: @unchecked Sendable {
               getsockopt(socketFD,SOL_LOCAL,LOCAL_PEERPID,&peer,&size) == 0, peer == owner else { return nil }
         let request = Array(operation.frame.utf8)
         var bytes = [UInt8](repeating:0,count:request.count)
-        guard recv(socketFD,&bytes,bytes.count,MSG_WAITALL) == bytes.count, bytes == request,
+        guard recv(socketFD,&bytes,bytes.count,MSG_WAITALL) == bytes.count else { return nil }
+        let wantsProgress = operation.progressFrame.map { bytes.elementsEqual($0.utf8) } ?? false
+        guard (bytes == request || wantsProgress),
               fcntl(socketFD,F_SETFL,O_NONBLOCK) == 0 else { return nil }
-        let client = FloorpLink(socketFD, operation:operation)
+        let client = FloorpLink(socketFD, operation:operation, wantsProgress:wantsProgress)
         transferred = true
         return client.alive ? client : nil
     }
+    // Only fixed, operation-specific stages and bounded counts cross the
+    // socket. These lines never contain a title, account name, code or frame.
+    func report(_ progress: TaskProgress) {
+        guard wantsProgress, !waitingForProfile, alive else { return }
+        let body: String
+        switch (operation, progress) {
+        case (.gameQuit,.findingGame): body = "FIND_GAME"
+        case (.gameQuit,.signingOutApex): body = "APEX_SIGNOUT"
+        case (.gameQuit,.recheckingApex): body = "APEX_RECHECK"
+        case (.gameQuit,.checkingExit): body = "CHECK_EXIT"
+        case (.whitelist,.settings), (.logout,.settings): body = "SETTINGS"
+        case (.whitelist,.reading), (.logout,.reading): body = "READING"
+        case (.whitelist,.read(let count)), (.logout,.read(let count)):
+            guard (1...40).contains(count) else { return }
+            body = "READ \(count)"
+        case (.logout,.logout(let done,let total)):
+            guard (1...40).contains(total), (0...total).contains(done) else { return }
+            body = "LOGOUT \(done) \(total)"
+        case (.whitelist,.saving): body = "SAVE"
+        default: return
+        }
+        let line = "PROGRESS " + body + "\n"
+        // Never block navigation for a slow messaging service. A partial
+        // frame would corrupt every subsequent reply, so fail closed.
+        let sent = line.utf8CString.withUnsafeBytes { Darwin.send(fd,$0.baseAddress,$0.count-1,MSG_DONTWAIT) }
+        if sent != line.utf8.count { Darwin.close(fd); fd = -1 }
+    }
+
     // One in-memory review on an authenticated profile socket. Its response
     // cannot carry account names, keys or indices outside this exact proposal.
     private var waitingForProfile = false

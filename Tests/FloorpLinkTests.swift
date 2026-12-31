@@ -34,10 +34,26 @@ import Darwin
             let tags=[XboxTag("Meadow#1101")!,XboxTag("Meadow#1102")!]
             check(store.save([tags[1]]),"temporary fixture")
             let proposal=ProfileReview(purpose:operation == .whitelist ? .whitelist : .logout,tags:tags,store:store)!
+            link.report(.findingGame)
+            link.report(.settings)
+            link.report(.reading)
+            link.report(.read(0))
+            link.report(.read(41))
+            link.report(.read(1))
+            link.report(.read(2))
             if operation == .logout {
+                link.report(.saving)
+                link.report(.logout(done:-1,total:1))
+                link.report(.logout(done:1,total:0))
+                link.report(.logout(done:2,total:1))
+                link.report(.logout(done:0,total:41))
+                if mode == "logoutProgress" || mode == "logoutDirect" {
+                    link.report(.logout(done:0,total:1))
+                    link.report(.logout(done:1,total:1))
+                }
                 check(!link.offerProfiles(proposal),"logout never exposes profile names")
                 switch mode {
-                case "logoutDirect":link.profilesFinished(.removed(1))
+                case "logoutDirect","logoutProgress":link.profilesFinished(.removed(1))
                 case "logoutIncomplete":link.profilesFinished(.incomplete(0))
                 case "logoutProtected":link.profilesFinished(.allProtected)
                 case "logoutFirst":link.profilesFinished(.reviewFirst)
@@ -48,11 +64,12 @@ import Darwin
                 return
             }
             check(link.offerProfiles(proposal) && !link.offerProfiles(proposal),"single private review")
+            link.report(.reading) // no traffic while a choice is pending
             let end=ProcessInfo.processInfo.systemUptime+3
             while ProcessInfo.processInfo.systemUptime<end {
                 if let reply=link.readProfileChoice(proposal) {
                     switch reply {
-                    case .save(let ids):check(ids == [0,1],"both IDs");link.profilesFinished(.saved(ids.count))
+                    case .save(let ids):check(ids == [0,1],"both IDs");link.report(.saving);link.profilesFinished(.saved(ids.count))
                     case .cancel:link.profilesFinished(.canceled)
                     }
                     return
@@ -62,7 +79,16 @@ import Darwin
             check(false,"expected review reply")
         }
         if operation == .gameQuit {
+            link.report(.logout(done:0,total:3))
+            link.report(.settings)
+            link.report(.findingGame)
             switch mode {
+            case "gameProgress":
+                link.report(.signingOutApex)
+                link.report(.recheckingApex)
+                link.report(.checkingExit)
+                link.gameFinished(.apexClosed)
+                link.report(.findingGame)
             case "gameClosed":link.gameFinished(.closed)
             case "gameNone":link.gameFinished(.noneRunning)
             case "gameApex":link.gameFinished(.apexClosed)
@@ -178,12 +204,15 @@ import Darwin
             ("uploadBad",""),("uploadBadData","ERR canceled\n"),("uploadOk","copied 1"),
             ("uploadFailed","failed 0"),("uploadUnknown","copied 1")
         ] : operation == .whitelist ? [
+            ("whitelistProgress","PROGRESS SAVE\nOK SAVED 2\n"),
             ("whitelistSave","OK SAVED 2\n"),("whitelistWrong","ERR canceled\n"),("whitelistStale","ERR canceled\n")
         ] : operation == .logout ? [
+            ("logoutProgress","PROGRESS SETTINGS\nPROGRESS READING\nPROGRESS READ 1\nPROGRESS READ 2\nPROGRESS LOGOUT 0 1\nPROGRESS LOGOUT 1 1\nOK REMOVED 1\n"),
             ("logoutDirect","OK REMOVED 1\n"),("logoutIncomplete","ERR INCOMPLETE 0\n"),
             ("logoutProtected","OK PROTECTED\n"),("logoutFirst","ERR REVIEW_FIRST\n"),("logoutIdle","ERR noStream\n"),
             ("logoutLegacy",""),("logoutExtra",""),("logoutWhitelist","")
         ] : operation == .gameQuit ? [
+            ("gameProgress","PROGRESS FIND_GAME\nPROGRESS APEX_SIGNOUT\nPROGRESS APEX_RECHECK\nPROGRESS CHECK_EXIT\nOK APEX_CLOSED\n"),
             ("gameStop",""),("gameExtra",""),("gameClosed","OK GAME_CLOSED\n"),
             ("gameApex","OK APEX_CLOSED\n"),("gameProtected","ERR apexBlocked\n"),
             ("gameNone","OK NO_RUNNING_GAME\n"),("gameAmbiguous","ERR gameUnconfirmed\n"),
@@ -213,7 +242,7 @@ import Darwin
                           "gameStop":"XSC1 STOP\n", "gameExtra":"XSC1 QUITGAME\nX",
                           "shotExtra":"XSC1 SCREENSHOT\nX", "uploadBad":"XSC1 SCREENSHOT\n",
                           "stopExtra":"XSC1 STOP\nX", "stopSignIn":"XSC1 SIGNIN\n", "stopShort":"XSC1 ST"]
-            let frame = frames[mode] ?? operation.frame
+            let frame = mode.hasSuffix("Progress") ? operation.progressFrame! : (frames[mode] ?? operation.frame)
             if mode == "eof" { shutdown(conn,SHUT_WR) }
             else if mode != "wrong" {
                 _ = frame.utf8CString.withUnsafeBytes { send(conn,$0.baseAddress,$0.count-1,0) }
@@ -226,10 +255,19 @@ import Darwin
                     let n=recv(conn,&data,data.count,0);if n<=0 {break}
                     message.append(contentsOf:data.prefix(n))
                 }
+                if mode == "whitelistProgress" {
+                    let prefix=Data("PROGRESS SETTINGS\nPROGRESS READING\nPROGRESS READ 1\nPROGRESS READ 2\n".utf8)
+                    while message.count <= prefix.count || message.last != 10 {
+                        let n=recv(conn,&data,data.count,0);if n<=0 {break}
+                        message.append(contentsOf:data.prefix(n))
+                    }
+                    check(message.starts(with:prefix), "counts precede whitelist review")
+                    message=Data(message.dropFirst(prefix.count))
+                }
                 check(message.starts(with:Data("REVIEW ".utf8)), "private review")
                 let parsed=try JSONSerialization.jsonObject(with:Data(message.dropFirst(7))) as! [String:Any]
                 var reply:[String:Any] = ["nonce":mode=="whitelistStale" ? "stale" : parsed["nonce"]!, "action":"approve"]
-                if mode=="whitelistSave" || mode=="whitelistStale" {reply["action"]="save";reply["keep"]=[0,1]}
+                if mode=="whitelistSave" || mode=="whitelistProgress" || mode=="whitelistStale" {reply["action"]="save";reply["keep"]=[0,1]}
                 for b in try JSONSerialization.data(withJSONObject:reply)+Data([10]) {
                     var byte=b
                     _=Darwin.send(conn,&byte,1,0)

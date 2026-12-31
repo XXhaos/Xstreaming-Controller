@@ -20,7 +20,7 @@ if (process.platform === "darwin") {
   run("xcrun", ["swiftc", "-swift-version", "5", "Sources/InputSources.swift", "Sources/DeviceCode.swift",
       "Sources/Capture.swift", "Sources/FloorpLink.swift", "Sources/PrivatePipe.swift", "Sources/StreamActions.swift",
       "Sources/FrameBuffer.swift", "Sources/StreamLink.swift", "Sources/GuideVision.swift", "Sources/GuideRecognition.swift",
-      "Sources/ConsoleProfiles.swift","Sources/ProfileVision.swift","Sources/ProfileNavigator.swift","Tests/FloorpLinkTests.swift", "-o","build/companion-tests"]);
+      "Sources/ConsoleProfiles.swift","Sources/ProfileVision.swift","Sources/ProfileNavigator.swift","Sources/TaskProgress.swift","Tests/FloorpLinkTests.swift", "-o","build/companion-tests"]);
   run("build/companion-tests", []);
   run("xcrun", ["swiftc", "-swift-version", "5", "Sources/PrivatePipe.swift",
       "Tests/PipeTests.swift", "-o", "build/pipe-tests"]);
@@ -38,7 +38,7 @@ if (process.platform === "darwin") {
   run("build/game-quit-tests", []);
   run("xcrun", ["swiftc","-swift-version","5","Sources/PrivatePipe.swift","Sources/StreamActions.swift",
       "Sources/FrameBuffer.swift","Sources/StreamLink.swift","Sources/GuideVision.swift","Sources/GuideRecognition.swift",
-      "Sources/DeviceCode.swift","Sources/ConsoleProfiles.swift","Sources/ProfileVision.swift","Sources/ProfileNavigator.swift",
+      "Sources/DeviceCode.swift","Sources/ConsoleProfiles.swift","Sources/ProfileVision.swift","Sources/ProfileNavigator.swift","Sources/TaskProgress.swift",
       "Tests/ProfileTests.swift","-o","build/profile-tests"]);
   run("build/profile-tests", []);
 } else console.log("Skipped AppKit-only checks. Run on macOS for full verification.");

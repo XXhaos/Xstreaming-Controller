@@ -41,6 +41,7 @@ enum ProfileResult: Error, Equatable {
     private let id: Int, generation: Int
     private let permission: () -> Bool
     private let progress: (Stage) -> Void
+    private let report: (TaskProgress) -> Void
     private let recognize: (Data) async -> ProfileScreen?
     private let pause: (Int) async -> Void
     private let clock: () -> Double
@@ -54,6 +55,7 @@ enum ProfileResult: Error, Equatable {
     init(_ link: ProfileSession, id: Int, generation: Int,
          defaults: UserDefaults = .standard, permitted: @escaping () -> Bool,
          progress: @escaping (Stage) -> Void,
+         report: @escaping (TaskProgress) -> Void = { _ in },
          recognize: @escaping (Data) async -> ProfileScreen? = { data in
             await Task.detached(priority:.userInitiated) {
                 autoreleasepool { try? GuideImage(data)?.profileScreen() }
@@ -62,7 +64,7 @@ enum ProfileResult: Error, Equatable {
          pause: @escaping (Int) async -> Void = { try? await Task.sleep(nanoseconds:UInt64($0)*1_000_000) },
          clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }) {
         self.link=link; self.id=id; self.generation=generation
-        self.defaults=defaults; self.permission=permitted; self.progress=progress
+        self.defaults=defaults; self.permission=permitted; self.progress=progress; self.report=report
         self.recognize=recognize; self.pause=pause; self.clock=clock
     }
 
@@ -195,18 +197,20 @@ enum ProfileResult: Error, Equatable {
         return card
     }
 
-    private func scan(from initial: ProfileCard) async throws -> ([XboxTag],ProfileCard) {
+    private func scan(from initial: ProfileCard, showCount: Bool = false) async throws -> ([XboxTag],ProfileCard) {
         var card=initial, visited=Set<XboxTag>()
         while card.left {
             guard visited.insert(card.tag).inserted, visited.count < 40 else { throw ProfileResult.changed }
             card = try await move(from:card,right:false)
         }
         var tags = [card.tag]
+        if showCount { report(.read(1)) }
         while card.right {
             guard tags.count < 40 else { throw ProfileResult.changed }
             card = try await move(from:card,right:true)
             guard !tags.contains(card.tag) else { throw ProfileResult.changed }
             tags.append(card.tag)
+            if showCount { report(.read(tags.count)) }
         }
         guard visited.isSubset(of:Set(tags)) else { throw ProfileResult.changed }
         return (tags,card)
@@ -231,10 +235,12 @@ enum ProfileResult: Error, Equatable {
         let snapshot = store.value
         if mode == .logout && snapshot == nil { return .reviewFirst }
         progress(.openingSettings)
+        report(.settings)
         let start = try await observe(seconds:11) { $0 != .unknown }
         let initial = try await enterList(start)
         progress(.readingProfiles)
-        let (tags, last) = try await scan(from:initial)
+        report(.reading)
+        let (tags, last) = try await scan(from:initial, showCount:true)
         guard store.value == snapshot else { return .changed }
         guard let proposal = ProfileReview(purpose:mode,tags:tags,store:store) else { return .reviewFirst }
         if mode == .logout && proposal.targets.isEmpty { return .allProtected }
@@ -246,6 +252,9 @@ enum ProfileResult: Error, Equatable {
             guard case .save(let selected) = await review(proposal),
                   selected.allSatisfy(tags.indices.contains) else { return .canceled }
             selection = selected
+            report(.saving)
+        } else {
+            report(.logout(done:0, total:proposal.targets.count))
         }
         progress(.verifyingProfiles)
         guard await valid() else { return .canceled }
@@ -290,6 +299,8 @@ enum ProfileResult: Error, Equatable {
             guard Set(current) == remaining, Set(current.map(store.id)).isSuperset(of:protected) else { return .incomplete(completed) }
             completed += 1
             submitted = false
+            // Count only after re-reading the remaining roster, never on A.
+            report(.logout(done:completed, total:proposal.targets.count))
         }
         return .removed(completed)
     }

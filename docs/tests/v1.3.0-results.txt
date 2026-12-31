@@ -1,0 +1,14 @@
+XStreaming Controller 1.3.0 (15) · 2026-12-31
+PASS TypeScript, 59 JavaScript tests, 182 Swift core checks, 310 capture checks
+PASS 247 companion checks, 16 large pipe replies, 99 flow checks, 238 account checks
+PASS 60 game exit, 49 Apex navigation and Vision, 97 console profile checks
+PASS 99 native panel and settings checks, portable and HeroUI page checks 63 each
+PASS 11 background checks, full-screen visibility, stacking, bounds and focus
+PASS 4 installed player replays, 65 gamepad packets each, no keyboard/mouse/pointer packets
+PASS paired script tests, 65 Xbox, 8 macOS background, 33 browser screenshot checks
+PASS paired Python and Swift socket tests, 5 direct results with no review, 1 whitelist edit
+PASS no-stream guard with real macOS application state, no Xbox connection
+PASS signed bundle and DMG checks, native arm64, static x86_64, original client integrity
+PASS installed settings and bot command menu readback
+No new live account removals or live Telegram logout commands in this release.
+See TEST-REPORT.md for scope and links to the prior console checks.
