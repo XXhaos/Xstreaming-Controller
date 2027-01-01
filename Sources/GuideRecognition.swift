@@ -14,9 +14,9 @@ private func localTextRequest(languages: [String]) -> VNRecognizeTextRequest {
 
 extension GuideImage {
     // Vision may need to prepare recognition models once per installation.
-    // Warm both variants off the main thread using only a generated label.
+    // Prepare each variant off the main thread using only a generated label.
     // This work has no access to the clipboard, player or real screen.
-    static func prepareRecognition() throws {
+    static func prepareRecognition(digitsOnly: Bool) throws {
         guard let ctx = CGContext(data: nil, width: 480, height: 96, bitsPerComponent: 8, bytesPerRow: 0,
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
         ctx.setFillColor(CGColor(gray: 1, alpha: 1))
@@ -27,9 +27,8 @@ extension GuideImage {
         ctx.textPosition = CGPoint(x: 20, y: 32)
         CTLineDraw(CTLineCreateWithAttributedString(text), ctx)
         guard let example = ctx.makeImage() else { return }
-        for languages in [menuLanguages, ["en-US"]] {
-            try VNImageRequestHandler(cgImage:example).perform([localTextRequest(languages:languages)])
-        }
+        let languages = digitsOnly ? ["en-US"] : menuLanguages
+        try VNImageRequestHandler(cgImage:example).perform([localTextRequest(languages:languages)])
     }
 }
 

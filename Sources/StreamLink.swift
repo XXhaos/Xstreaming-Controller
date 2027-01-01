@@ -13,6 +13,14 @@ struct StreamInfo: Equatable {
     var accountReady = false
     enum ActiveGame: String { case none, apex, other }
     var activeGame: ActiveGame = .none
+    // Local, monotonic and scoped to an observed title change in this stream.
+    var apexStartedAt: TimeInterval?
+    mutating func trackApexStart(from previous: StreamInfo, now: TimeInterval) {
+        apexStartedAt = nil
+        guard console, activeGame == .apex, previous.console else { return }
+        if previous.activeGame == .apex { apexStartedAt = previous.apexStartedAt }
+        else if previous.canNavigate && previous.activeGame == .none { apexStartedAt = now }
+    }
     var ready: Bool { phase == "ready" }
     var toolsAvailable: Bool { ready || phase == "unmapped" }
     var ownerCanCapture: Bool {
@@ -130,7 +138,9 @@ final class StreamLink {
         return app.processIdentifier == pipe.pid && pipe.installation.matches(app)
     }
 
-    private func publish(_ value: StreamInfo) {
+    private func publish(_ incoming: StreamInfo) {
+        var value = incoming
+        value.trackApexStart(from: info, now: now)
         if info == value { return }
         if info.ready && !value.ready { release() }
         info = value
@@ -418,8 +428,30 @@ final class StreamLink {
         return reply as? Bool == true ? .sent : .stopped
     }
 
+    // The player can expose the toolbar before its video and session state
+    // have settled. Only an explicit read-only "wait" permits another probe.
+    // Never launch a player, cross generations or replay a submitted action.
+    @MainActor private func beginGameNavigation(_ name: String, _ id: Int, _ generation: Int) async -> Bool {
+        let deadline = now + 6
+        while now < deadline {
+            let answer = await accountCall(name, id: id, generation: generation)
+            guard now < deadline else { return false }
+            if answer as? String == "wait" {
+                do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return false }
+                continue
+            }
+            guard answer as? Bool == true else { return false }
+            // This also covers a first action of Down or Back on an open Guide.
+            let remaining = 1.25 - (now - attachedAt)
+            if remaining <= 0 { return true }
+            do { try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) } catch { return false }
+            return await accountValid(id, generation)
+        }
+        return false
+    }
+
     @MainActor func beginApex(_ id: Int, _ generation: Int) async -> Bool {
-        await accountCall("beginApex",id:id,generation:generation) as? Bool == true
+        await beginGameNavigation("beginApex", id, generation)
     }
 
     @MainActor func apexStep(_ step: ApexStep, _ id: Int, _ generation: Int, row: Int) async -> StepResult {
@@ -431,12 +463,11 @@ final class StreamLink {
     }
 
     @MainActor func beginGameQuit(_ id: Int, _ generation: Int) async -> Bool {
-        // Never wait for a future connection, pick a console or start a player.
-        await accountCall("beginGameQuit", id: id, generation: generation) as? Bool == true
+        await beginGameNavigation("beginGameQuit", id, generation)
     }
 
     @MainActor func gameStep(_ step: GameStep, _ id: Int, _ generation: Int, row: Int) async -> StepResult {
-        guard step == .guide ? row == 0 : (85...660).contains(row) else { return .stopped }
+        guard (step == .guide || step == .recoverGuide) ? row == 0 : (85...660).contains(row) else { return .stopped }
         if step == .guide && now - attachedAt < 1.25 { return .refresh }
         let answer = await accountCall("gameStep", id: id, generation: generation, step: step.rawValue, row: row)
         if answer as? String == "refresh" { return .refresh }

@@ -94,7 +94,8 @@ private func frames(_ values: [GameScreen]) -> [GameScreen] {
 
     // Generated fixture with a dim or bright selection and an independent
     // X glyph. No console frames, titles or account data live in these tests.
-    static func image(_ row: Int, center: Bool, mark: Bool = true, full: Bool = true, dim: Bool = false) -> GuideImage {
+    static func image(_ row: Int, center: Bool, mark: Bool = true, full: Bool = true, dim: Bool = false,
+                      labels: [(String, Int, Int)] = []) -> GuideImage {
         let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 1280, pixelsHigh: 720, bitsPerSample: 8,
             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
@@ -121,6 +122,12 @@ private func frames(_ values: [GameScreen]) -> [GameScreen] {
         fill(l - 1, row - h, 3, h * 2, color)
         if full { fill(r - 1, row - h, 3, h * 2, color) }
         if mark { for i in -6...6 { for s in [-1, 1] { fill(519 + i, 459 + i * s, 2, 2, .white) } } }
+        for (text, x, y) in labels {
+            let style: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 18, weight: .medium), .foregroundColor: NSColor.white]
+            let height = (text as NSString).size(withAttributes: style).height
+            (text as NSString).draw(at: NSPoint(x: CGFloat(x), y: 720 - CGFloat(y) - height / 2), withAttributes: style)
+        }
         NSGraphicsContext.restoreGraphicsState()
         return GuideImage(rep.representation(using: .png, properties: [:])!)!
     }
@@ -177,6 +184,32 @@ private func frames(_ values: [GameScreen]) -> [GameScreen] {
             "navigate dynamic disconnect row without confirming it")
         check(first.submits == 1 && first.starts == 1 && first.ends == 1, "single submission and cleanup")
         check(first.rows.filter { $0 == 457 }.count == 1, "one selection only")
+
+        for tab in [GuidePage.people, .chats, .activity, .capture, .profile] {
+            let recovered = Session(frames([.tab(tab, 180)]) + game + frames(steps + after))
+            check(await recovered.run() == .quit && recovered.actions == [.closeInitialTab] + first.actions,
+                  "return from a verified Guide tab before opening Home: \(tab)")
+        }
+        for tab in [GuidePage.picker, .signIn, .blocked, .unknown, .home] {
+            let untouched = Session([.tab(tab, 180)])
+            check(await untouched.run() == .menu && untouched.actions.isEmpty, "never back out of \(tab)")
+        }
+        let sameTab = Session([.tab(.people,180)])
+        check(await sameTab.run() == .menu && sameTab.actions == [.closeInitialTab], "no repeated Back on stale tab")
+        let alreadyOpen = Session(frames([options(457),guide(398),options(457)] + after))
+        check(await alreadyOpen.run() == .quit && alreadyOpen.actions.prefix(3) == [.closeInitialOptions,.menu,.quit],
+              "never confirm an inherited Quit menu, even if Quit was already highlighted")
+        let changedSelection = Session(frames([options(457),guide(470)]))
+        check(await changedSelection.run() == .menu && changedSelection.actions == [.closeInitialOptions],
+              "returning to a different selection cancels menu recovery")
+        let preexisting = Session(frames([options(457,target:nil)]))
+        check(await preexisting.run() == .menu && preexisting.actions.isEmpty, "no recovery for unverified menu")
+        let jitter = Session([guide(398), guide(398, [a])] + frames([options(457)] + after))
+        check(await jitter.run() == .quit && jitter.submits == 1, "unrelated title flicker cannot stall the focused game")
+        let changedFocus = Session([guide(398),guide(398,[GameTile(row:400,title:"changed"),b]),.uncertain])
+        check(await changedFocus.run() == .menu && changedFocus.actions.isEmpty, "selected game still requires agreement")
+        let missing = Session([guide(157),guide(157,[b]),.uncertain])
+        check(await missing.run() == .menu && missing.actions.isEmpty, "target game still requires agreement")
 
         for y in [252, 301, 349, 408, 457, 506, 555] {
             let session = Session(frames([guide(398), options(y, target: y + 1)] + after))
@@ -263,6 +296,32 @@ private func frames(_ values: [GameScreen]) -> [GameScreen] {
             }
         }
         check(!image(457, center: true, mark: false).hasQuitMark(459), "no X glyph")
+        let labels = [("Home",131,158),("My games & apps",131,230),("Apex Legends",131,400)]
+        let home = try? image(398,center:false,labels:labels).gameScreen()
+        if case .guide(let menu) = home {
+            check(menu.selected?.title == "apexlegends", "Vision verifies the focused game with both Home rows")
+        } else { check(false, "Vision must recognize a complete home menu") }
+        let partial = [("Hom",131,158)] + Array(labels.dropFirst())
+        let fragment = try? image(398,center:false,labels:partial).gameScreen()
+        check(fragment == .uncertain, "a partial Home word never proves the menu")
+        let tab = try? image(180,center:false,labels:[("People",70,118),("Friends",70,175)]).gameScreen()
+        if case .tab(.people,let y) = tab {
+            check(abs(y-180)<5, "recognize an outer People tab for one safe Back")
+        } else { check(false,"recognize verified non-Home focus") }
+        let noFriends = try? image(180,center:false,labels:[("People",70,118)]).gameScreen()
+        check(noFriends == .uncertain, "a heading alone cannot trigger Back")
+        let context = [("Apex Legends",509,214),("Game card",547,267),("Manage game & add-ons",547,411),
+                       ("Quit",547,459),("Xbox Support",547,523)]
+        let verified = try? image(457,center:true,labels:context).gameScreen()
+        if case .options(let menu) = verified {
+            check(menu.title == "apexlegends" && menu.onQuit, "recognize full verified title and selected Quit")
+        } else { check(false,"complete game menu with Quit") }
+        let noMark = try? image(457,center:true,mark:false,labels:context).gameScreen()
+        check(noMark == .uncertain, "a full menu with a missing X remains ineligible after re-reading")
+        let untrusted = [("Apex Legends",509,214),("App card",547,267),("Manage app",547,411),
+                         ("Quit",547,459),("Xbox Support",547,523)]
+        let appQuit = try? image(457,center:true,labels:untrusted).gameScreen()
+        check(appQuit == .uncertain, "an app menu with Quit selected cannot pass the alternate crop")
         check(
             !GameTile.matches("adventureone", "adventureone2") && !GameTile.matches("adventureone", "adventuretwo")
                 && !GameTile.matches("", ""), "do not match unrelated games")
@@ -279,6 +338,34 @@ private func frames(_ values: [GameScreen]) -> [GameScreen] {
         starter.afterApex={ [weak starter] key in if key == .openRecent {starter?.info.activeGame = .apex} }
         check(await starter.launch() == .started && starter.apexActions == [.inspect,.back,.openRecent],"verified recent launch")
         check(starter.actions.isEmpty && starter.ends==1,"launch never calls a quit action")
+        for tab in [GuidePage.people, .chats, .activity, .capture, .profile] {
+            let s = Session([])
+            s.apexViews=stable([.tab(tab,180)]) + [.outside,.outside,.outside] +
+                stable([.guide(selected),.options(closed),.guide(selected),.outside])
+            s.afterApex={ [weak s] key in if key == .openRecent {s?.info.activeGame = .apex} }
+            check(await s.launch() == .started && s.apexActions == [.closeInitialTab,.guide,.inspect,.back,.openRecent],
+                  "launch from \(tab) reopens Guide only after verified closure")
+        }
+        let menuStart = Session([])
+        menuStart.apexViews=stable([.options(closed),.guide(selected),.options(closed),.guide(selected),.outside])
+        menuStart.afterApex={ [weak menuStart] key in if key == .openRecent {menuStart?.info.activeGame = .apex} }
+        check(await menuStart.launch() == .started && menuStart.apexActions == [.closeInitialOptions,.inspect,.back,.openRecent],
+              "launch from a menu re-inspects the same game")
+        let staleMenu = Session([])
+        staleMenu.apexViews=stable([.options(closed),.guide(GameGuide(row:398,tiles:[a]))])
+        check(await staleMenu.launch() == .menu && staleMenu.apexActions == [.closeInitialOptions],
+              "a stale open menu cannot grant an A press")
+        let nested = Session([])
+        nested.apexViews=stable([.tab(.picker,180)])
+        check(await nested.launch() == .menu && nested.apexActions.isEmpty, "no Back in profile picker")
+        let launchJitter = Session([])
+        launchJitter.apexViews=[.guide(GameGuide(row:398,tiles:[apex,b])),.guide(selected)] +
+            stable([.options(closed),.guide(selected),.outside])
+        launchJitter.afterApex={ [weak launchJitter] key in if key == .openRecent {launchJitter?.info.activeGame = .apex} }
+        check(await launchJitter.launch() == .started, "Apex ignores OCR noise in unrelated recent titles")
+        let duplicateApex=Session([])
+        duplicateApex.apexViews=stable([.guide(GameGuide(row:398,tiles:[apex,GameTile(row:470,title:name)]))])
+        check(await duplicateApex.launch() == .menu && duplicateApex.apexActions.isEmpty, "duplicate Apex never grants launch")
         let lib=Session([])
         lib.info.keys["DPadLeft"]="mapped"
         lib.info.keys["DPadRight"]="mapped"
@@ -323,6 +410,51 @@ private func frames(_ values: [GameScreen]) -> [GameScreen] {
         check(await signed.run() == .apexClosed,"Apex signs out before quitting")
         check(signed.apexActions == [.leaveOptions,.resume,.menu,.view,.confirmSignOut,.reopenGuide],"Menu View A only after matching pages")
         check(signed.actions == [.menu,.menu,.quit,.menu,.back,.dismiss] && signed.submits==1,"freshly find same title after signing out")
+        let loading = Array(repeating:ApexScreen.unknown,count:72)
+        let coldGame=quitting(loading + [.title])
+        coldGame.info.apexStartedAt=0
+        check(await coldGame.run() == .apexClosed && coldGame.submits == 1 &&
+              coldGame.apexActions == [.leaveOptions,.resume,.reopenGuide],
+              "a newly started Apex can finish its intro without any input to the loading screen")
+        let establishedGame=quitting(loading + [.title])
+        establishedGame.info.apexStartedAt = -120
+        check(await establishedGame.run() == .apexBlocked && establishedGame.submits == 0,
+              "a previous launch does not extend observation of an unknown screen")
+        let stuck=quitting([.unknown])
+        stuck.info.apexStartedAt=0
+        check(await stuck.run() == .apexBlocked && stuck.clock < 68 && stuck.submits == 0,
+              "a new launch is still bounded and cannot bypass sign-out proof")
+        let dashboard=Session([]).info
+        var runningInfo=dashboard
+        runningInfo.activeGame = .apex
+        runningInfo.trackApexStart(from:dashboard,now:100)
+        var update=runningInfo
+        update.trackApexStart(from:runningInfo,now:120)
+        check(update.apexStartedAt==100, "status updates preserve the first observed launch time")
+        update.trackApexStart(from:StreamInfo(phase:"connecting"),now:121)
+        check(update.apexStartedAt==nil, "reattaching to an existing title is not a recent launch")
+        let interruptedGuide=frames([guide(157,[apex])]) + Array(repeating:GameScreen.outside,count:4)
+        let selfClosed=quitting([.welcome])
+        selfClosed.screens=interruptedGuide + selfClosed.screens
+        selfClosed.apexViews=[.welcome,.welcome] + selfClosed.apexViews
+        check(await selfClosed.run() == .apexClosed && selfClosed.actions.prefix(3) == [.down,.recoverGuide,.menu] &&
+              selfClosed.submits == 1 && !selfClosed.apexActions.contains(.confirmSignOut),
+              "EA welcome closed Guide during a move, recover once without accepting any prompt")
+        for interruption:[ApexScreen] in [[.unknown],[.welcome,.unknown],[.lobby],[.confirmation],[.pause]] {
+            let unclearGuide = Session(interruptedGuide)
+            unclearGuide.info.activeGame = .apex
+            unclearGuide.apexViews=interruption
+            check(await unclearGuide.run() == .menu && unclearGuide.actions == [.down],
+                  "inconclusive interruption neither reopens Guide nor confirms anything")
+        }
+        let twice=Session(interruptedGuide+interruptedGuide)
+        twice.info.activeGame = .apex
+        twice.apexViews=[.title]
+        check(await twice.run() == .menu && twice.actions == [.down,.recoverGuide,.down], "interrupt recovery is bounded")
+        let otherTitle=Session(interruptedGuide)
+        otherTitle.info.activeGame = .other
+        otherTitle.apexViews=[.welcome]
+        check(await otherTitle.run() == .menu && otherTitle.actions == [.down], "image alone cannot authorize Guide recovery")
         for p in [ApexScreen.title,.welcome] {
             let loggedOut=quitting([p])
             check(await loggedOut.run() == .apexClosed && loggedOut.apexActions == [.leaveOptions,.resume,.reopenGuide],"never submit on title screen or EA welcome")

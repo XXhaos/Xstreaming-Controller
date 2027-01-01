@@ -46,6 +46,7 @@ final class PrivatePipe {
     var accountCalls = 0
     var accountSteps = 0
     var gameStarts = 0, gameSteps = 0
+    var gameReplies: [Any] = []
     var manualPresses = 0
     var loginImage: Data?
     var images = 0
@@ -101,8 +102,9 @@ final class PrivatePipe {
             } else if command.contains("this.accountFrame"), let loginImage {
                 images += 1
                 answer(loginImage.base64EncodedString())
-            } else if command.contains("this.beginGameQuit") {
-                gameStarts += 1; answer(true)
+            } else if command.contains("this.beginGameQuit") || command.contains("this.beginApex") {
+                gameStarts += 1
+                answer(gameReplies.isEmpty ? true : gameReplies.removeFirst())
             } else if command.contains("this.gameStep") {
                 gameSteps += 1; answer(true)
             } else if command.contains("this.beginAccount") || command.contains("this.accountValid") ||
@@ -365,6 +367,27 @@ final class PrivatePipe {
         require(await one.accountStep(.guide,1,firstGeneration) == .sent && one.pipe.accountSteps == 1,
                 "settled player receives exactly one requested Guide")
         one.endAccount(1,firstGeneration)
+        one.pipe.gameReplies = ["wait", "wait", true]
+        require(await one.beginApex(2,firstGeneration) && one.pipe.gameStarts == 3 &&
+                one.pipe.gameSteps == 0 && one.pipe.starts == 1, "APEX waits for its existing player without sending a key")
+        one.endAccount(2,firstGeneration)
+        one.pipe.gameReplies = ["wait",true]
+        require(await one.beginGameQuit(3,firstGeneration) && one.pipe.gameStarts == 5 &&
+                one.pipe.gameSteps == 0, "Quit waits for pending frames in the same session")
+        one.endAccount(3,firstGeneration)
+        one.pipe.gameReplies = [false,true]
+        require(await !one.beginGameQuit(4,firstGeneration) && one.pipe.gameStarts == 6,
+                "a rejected session cannot be retried")
+        one.endAccount(4,firstGeneration)
+        one.pipe.gameReplies = ["wait",true]
+        let canceledGame = Task { @MainActor in await one.beginApex(5,firstGeneration) }
+        require(await wait(1) { one.pipe.gameStarts == 7 }, "opened one cancelable game readiness probe")
+        canceledGame.cancel()
+        require(await !canceledGame.value && one.pipe.gameStarts == 7 && one.pipe.gameSteps == 0,
+                "no second readiness probe after cancellation")
+        one.endAccount(5,firstGeneration)
+        require(await !one.beginGameQuit(6,firstGeneration+1) && one.pipe.gameStarts == 7,
+                "wrong session cannot inherit pending game operations")
         one.close()
         let background = try instance()
         background.pipe.installation.active = false

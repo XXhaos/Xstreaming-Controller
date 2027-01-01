@@ -811,6 +811,55 @@ test("A game task never grants account actions, requires a current menu, and can
   }
 });
 
+test("Only a fresh initial tab or menu permits one Back for launch or quit",async()=>{
+  for (const kernel of ["Web","Native"]) for (const launch of [true,false]) for (const tab of [true,false]) {
+    const s=withAccount(kernel), b=s.bridge;
+    try {
+      const begin=()=>launch?b.beginApex(1):b.beginGameQuit(1);
+      s.video.readyState=1;
+      assert.equal(await begin(),"wait");
+      s.video.readyState=4;
+      assert.equal(await begin(),true);
+      const act=async(i:number,y:number,change=false)=>{
+        s.advance(); b.status(false); assert.ok(b.accountFrame(1));
+        if(change)s.pixels.fill(255);
+        return launch?b.apexStep(1,i,y):b.gameStep(1,i,y);
+      };
+      const index=launch?(tab?21:20):(tab?10:9), row=tab?180:265;
+      assert.equal(await act(index,0),false);
+      assert.equal(await act(index,row,true),"refresh","the menu must still match immediately before Back");
+      assert.equal(await act(index,row),true);
+      assert.equal(await act(index,row),false,"never repeat an initial Back");
+      assert.equal(await act(launch?5:4,457),false,"Back never authorizes A");
+      assert.equal(await act(0,0),tab,"Guide may reopen only after a tab, never after a context menu");
+      assert.equal(await act(0,0),false,"no second Guide");
+      assert.equal(await act(launch?3:1,398),true,"a fresh inspection is required");
+      assert.equal(await act(index,row),false,"no recovery inside an inspection");
+    } finally {s.stop()}
+  }
+});
+
+test("Apex can interrupt early Guide movement once, before any menu or selection",async()=>{
+  for(const title of [0,175227487,105]) {
+    const s=withAccount(), b=s.bridge;
+    try {
+      s.win._xboxTitleId=title;
+      assert.equal(await b.beginGameQuit(1),true);
+      const act=async(i:number,y:number)=>{s.advance();b.status(false);assert.ok(b.accountFrame(1));return b.gameStep(1,i,y)};
+      assert.equal(await act(11,0),false);
+      assert.equal(await act(0,0),true);
+      assert.equal(await act(11,0),false);
+      assert.equal(await act(2,157),true);
+      assert.equal(await act(11,157),false);
+      assert.equal(await act(11,0),title===175227487);
+      assert.equal(await act(2,229),true);
+      assert.equal(await act(11,0),false);
+      assert.equal(await act(1,398),true);
+      assert.equal(await act(11,0),false);
+    } finally {s.stop()}
+  }
+});
+
 test("A replacement stream, game switch, or manual input revokes game actions",async()=>{
   for (const change of [s=>{s.state.target="CCCCDDDDEEEE"},s=>{s.video.srcObject=null},
                  s=>{s.win._xboxTitleId=12},s=>{for(const fn of s.listeners.pointerdown)fn({isTrusted:true})}]) {

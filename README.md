@@ -2,13 +2,13 @@
 
 用 Mac 的鼠标或触控板操作 Xbox。控制器以半透明手柄覆盖在原版 XStreaming 的串流画面上，支持拖动摇杆、截取纯游戏画面和获取主机登录码。
 
-**v1.3.2** · macOS 13 及以上 · Apple 芯片与 Intel 通用版 · 兼容目标为 XStreaming Desktop 1.13.0
+**v1.3.3** · macOS 13 及以上 · Apple 芯片与 Intel 通用版 · 兼容目标为 XStreaming Desktop 1.13.0
 
-**下载**　本版的独立安装包为 `XStreaming-Controller-1.3.2-universal.dmg`。正常安装只需要这个文件。
+**下载**　本版的独立安装包为 `XStreaming-Controller-1.3.3-universal.dmg`。正常安装只需要这个文件。
 
-**本版变化**　新版 Bot 将 Xbox 截屏和状态文字分开发送，方便保存照片。移除账号后若回到设置或主页，控制器会重新读取名单，核实数量。请一并更新配套脚本。[查看示例](docs/FLOORP.md#任务进度)
+**本版变化**　修复「APEX」和「退出游戏」卡在 Xbox 侧栏的问题。已打开其他侧栏标签或游戏选项菜单时，控制器会先核对所在位置，再返回游戏列表。低清晰度下会放大复核文字。已有的 `/quit` 也会使用这项修复，无需重载配套脚本。
 
-[版本说明与校验](docs/releases/v1.3.2.md) · [使用指南](docs/USAGE.md) · [输入与隐私](ARCHITECTURE.md) · [测试报告](TEST-REPORT.md) · [修改记录](CHANGELOG.md)
+[版本说明与校验](docs/releases/v1.3.3.md) · [使用指南](docs/USAGE.md) · [输入与隐私](ARCHITECTURE.md) · [测试报告](TEST-REPORT.md) · [修改记录](CHANGELOG.md)
 
 ![控制器预览，顶部依次为显示或隐藏、截屏、获取登录码、APEX、退出游戏、白名单、退出登录和关闭，右上角为打开 XStreaming](docs/images/controller-preview.png)
 
@@ -21,7 +21,7 @@
 
 从 v1.1.0 升级可保留手柄布局、语言和原版键盘映射。手动打开仍由你选择串流目标，原版自动连接偏好保持不变。已经单独启动原版时，需确认重新打开才能建立专用管道。
 
-应用使用本地临时签名，未经 Apple 公证。请核对[文件摘要](docs/releases/v1.3.2.md#安装与完整性)。若系统拦截，可参阅 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)，也可[从源码构建](docs/BUILD.md)。无需关闭 Gatekeeper 或 SIP。
+应用使用本地临时签名，未经 Apple 公证。请核对[文件摘要](docs/releases/v1.3.3.md#安装与完整性)。若系统拦截，可参阅 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)，也可[从源码构建](docs/BUILD.md)。无需关闭 Gatekeeper 或 SIP。
 
 ## 顶部工具栏
 
@@ -40,7 +40,7 @@
 
 ## 启动和退出 Apex
 
-从 Xbox 主页点 **APEX**。控制器优先检查最近游戏，找不到时再检查已安装的游戏。启动成功后由你选择游戏账号，处理登录提示。若有其他游戏正在运行，请先存档并自行退出。
+连接 Xbox 后点 **APEX**。控制器优先检查最近游戏，找不到时再检查已安装的游戏。无需先手动收起可识别的侧栏或游戏选项菜单。启动成功后由你选择游戏账号，处理登录提示。若有其他游戏正在运行，请先存档并自行退出。
 
 从 Apex 大厅点 **退出游戏** 或在已配对的本人私聊发送 `/quit`。控制器回到游戏，按 Menu、View，看到「返回主菜单」且 A 明确表示「是」才按 A。核实标题页后重新打开 Xbox 侧栏，退出同一款游戏并保留串流。已在标题页或 EA 欢迎页时会跳过游戏内登出。识别不清会停止。请勿在对局中使用。
 

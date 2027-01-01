@@ -140,6 +140,9 @@ import WebKit
         window.orderFrontRegardless()
         Task { @MainActor in await SurfaceQA(self).run() }
         #else
+        // Start the shared menu model while the user opens the player.
+        // This only recognizes a generated label, never a real frame.
+        Task { _ = await AccountShortcut.menusReady() }
         if checkingFloorp { showOnFailedPairing = true }
         else { showSettings() }
         #endif
@@ -376,7 +379,7 @@ import WebKit
                 guard let self else {return false}
                 return self.accountID==id && self.link === active && !self.ending && self.stopCaller == nil
             })
-            let warmed=await AccountShortcut.prepare().value
+            let warmed=await AccountShortcut.gameMenusReady()
             guard let self,self.accountID==id,!Task.isCancelled else{return}
             let result:ApexResult
             if !warmed {result = .menu}
@@ -422,7 +425,11 @@ import WebKit
         updatePages()
         accountTask = Task { @MainActor [weak self, weak active] in
             guard let active else { return }
-            let result = await GameQuit.run(
+            // Wait for the same local Vision warm-up as the launch button.
+            // A slow first recognition must not spend the Guide deadline.
+            let warmed = await AccountShortcut.gameMenusReady()
+            guard self?.accountID == id, !Task.isCancelled else { return }
+            let result: GameQuitResult = !warmed ? .menu : await GameQuit.run(
                 active, id: id, generation: generation,
                 permitted: { [weak self] in
                     guard let self, self.accountID == id, !self.ending, self.link === active,
@@ -1103,7 +1110,11 @@ import WebKit
                 self.notify(self.local("未能确认安全断开，已保留 XStreaming。请在原版中手动断开。", "Disconnect could not be verified. XStreaming was left open. Please disconnect in the app."))
             }
             controller.start()
-            AccountShortcut.prepare()
+            Task { @MainActor [weak self, weak controller] in
+                guard await AccountShortcut.menusReady(), let self, let controller,
+                      !self.ending, self.link === controller, self.gameStage == nil else { return }
+                AccountShortcut.prepare()
+            }
             guard activate else { return }
             window.orderOut(nil)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self, weak controller] in

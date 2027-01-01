@@ -113,11 +113,32 @@ extension StreamLink: AccountSession {}
     enum Stage: String { case check, preparing, guide, profile, picker, login }
     static let bindings = ["Nexus", "RightShoulder", "DPadDown", "DPadUp", "A"]
     private static var warmup: Task<Bool, Never>?
+    private static var menuWarmup: Task<Bool, Never>?
+
+    // A game only needs the multilingual menu recognizer.
+    static func menusReady() async -> Bool {
+        if let menuWarmup { return await menuWarmup.value }
+        let task = Task.detached(priority: .utility) {
+            do { try GuideImage.prepareRecognition(digitsOnly: false); return true } catch { return false }
+        }
+        menuWarmup = task
+        let ready = await task.value
+        if !ready { menuWarmup = nil }
+        return ready
+    }
+
+    static func gameMenusReady() async -> Bool {
+        // Vision can serialize requests for different languages. If a prior
+        // warm-up is already on the queue, drain it before pressing Guide.
+        if let warmup { _ = await warmup.value }
+        return await menusReady()
+    }
 
     @discardableResult static func prepare() -> Task<Bool, Never> {
         if let warmup { return warmup }
         let task = Task.detached(priority: .utility) {
-            do { try GuideImage.prepareRecognition(); return true } catch { return false }
+            guard await menusReady() else { return false }
+            do { try GuideImage.prepareRecognition(digitsOnly: true); return true } catch { return false }
         }
         warmup = task
         return task

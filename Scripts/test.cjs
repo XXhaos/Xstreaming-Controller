@@ -34,6 +34,7 @@ if (process.platform === "darwin") {
   run("build/account-tests", []);
   run("xcrun", ["swiftc", "-swift-version", "5", "Sources/PrivatePipe.swift", "Sources/StreamActions.swift",
       "Sources/FrameBuffer.swift", "Sources/StreamLink.swift", "Sources/GuideVision.swift", "Sources/QuitVision.swift",
+      "Sources/GuideRecognition.swift", "Sources/DeviceCode.swift",
       "Sources/GameQuit.swift","Sources/ApexNavigator.swift","Sources/ApexVision.swift", "Tests/GameQuitTests.swift", "-o","build/game-quit-tests"]);
   run("build/game-quit-tests", []);
   run("xcrun", ["swiftc","-swift-version","5","Sources/PrivatePipe.swift","Sources/StreamActions.swift",

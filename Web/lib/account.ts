@@ -40,7 +40,9 @@ const steps: ButtonName[] = ["Nexus", "RightShoulder", "DPadDown", "DPadUp", "A"
 
 // Separate action indices for GameStep. The only confirmation is explicit
 // Quit on a verified central context menu. Other A actions are undefined.
-const gameSteps: ButtonName[] = ["Nexus", "Menu", "DPadDown", "DPadUp", "A", "B", "DPadDown", "DPadUp", "B"];
+const gameSteps: ButtonName[] = [
+  "Nexus", "Menu", "DPadDown", "DPadUp", "A", "B", "DPadDown", "DPadUp", "B", "B", "B", "Nexus",
+];
 
 // Profile actions are scoped to one verified player. A read-only request can
 // open Settings and the accounts list but cannot select an account or remove it.
@@ -121,6 +123,7 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
   const pc = player._webrtcClient;
   let pending = 0, active = 0, until = 0, tapping = false;
   let gameMode = false, inOptions = false, guideSent = false, postGuide = false, sawMenu = false;
+  let closedInitialTab = false, movedInGuide = false, recoveredGuide = false;
   let lastCenter: Uint8ClampedArray | undefined;
   let profiles: {write: boolean; armed: boolean; remaining: number; prompt: number; settings: boolean; reviewGuide: boolean} | undefined;
   let proof: Uint8ClampedArray | undefined;
@@ -159,6 +162,7 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
     lastTimestamp = undefined;
     pending = active = until = taps = selections = 0;
     gameMode = inOptions = guideSent = postGuide = sawMenu = false;
+    closedInitialTab = movedInGuide = recoveredGuide = false;
     lastCenter = initialTitle = undefined;
     profiles = proof = undefined;
     apex = undefined;
@@ -306,6 +310,12 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
     if (!valid(n) || gameMode !== game || !video || tapping || !Number.isInteger(index) || index < 0 ||
         index >= keys.length || !pad.keys[keys[index]] || !last || taps >= (profile ? 500 : game ? 96 : 56) || !Number.isInteger(row)) return false;
     const select = keys[index] === "A";
+    const closeInitialOptions = game && index === (special ? 20 : 9);
+    const closeInitialTab = game && index === (special ? 21 : 10);
+    const recoverGuide = game && !special && index === 11;
+    if ((closeInitialOptions || closeInitialTab) &&
+        (taps !== 0 || selections || sawMenu || inOptions || keys[index] !== "B" ||
+         row < (closeInitialOptions ? 130 : 85) || row > (closeInitialOptions ? 625 : 660))) return false;
     const center = game && !special && index >= 4 && index <= 7;
     const next = special ? apex?.next(index, row, inOptions, currentTitle()) : undefined;
     if (special) {
@@ -320,7 +330,13 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
       } else if (profiles.prompt && index !== 11) return false;
     } else if (game) {
       if (!apex?.canInspectGame || (select && (initialTitle === apexTitle || currentTitle() === apexTitle) && apex.phase !== "verified")) return false;
-      if (index === 0 ? row !== 0 || (selections ? postGuide : guideSent || taps !== 0) : row < 85 || row > 660) return false;
+      if (index === 0) {
+        const firstGuide = !guideSent && (taps === 0 || (closedInitialTab && taps === 1));
+        if (row !== 0 || (selections ? postGuide : !firstGuide)) return false;
+      } else if (recoverGuide) {
+        if (row !== 0 || !movedInGuide || recoveredGuide || sawMenu || selections ||
+            apex.phase !== "exit" || currentTitle() !== apexTitle) return false;
+      } else if (row < 85 || row > 660) return false;
       if ((!sawMenu && index === 8) || center !== inOptions || (select && (selections !== 0 || row < 130 || row > 625))) return false;
     } else if ((index === 0 && taps !== 0) || (select ? row < 85 || row > 680 || selections >= 2 : row !== 0)) return false;
     try {
@@ -329,8 +345,19 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
       if (!check || check.time < lastTime) return false;
       // Only this pre-press branch may ask the host for another observation.
       // A failed/unknown reply after pad.apply is never retried.
-      const same = special ? sameApexFrame(proof,check.proof,index,row) : profile ? sameProfileFrame(proof,check.proof,index,row) : center ? !!lastCenter && !!check.center && sameMenu(lastCenter, check.center, row, true) &&
-        sameMenu(lastCenter, check.center, 0, true) : sameMenu(last, check.pixels, row);
+      let same: boolean;
+      if (center || closeInitialOptions) {
+        same = !!lastCenter && !!check.center && sameMenu(lastCenter, check.center, row, true) &&
+          sameMenu(lastCenter, check.center, 0, true);
+      } else if (closeInitialTab) {
+        same = sameMenu(last, check.pixels, row) && sameMenu(last, check.pixels, 120);
+      } else if (special) {
+        same = sameApexFrame(proof, check.proof, index, row);
+      } else if (profile) {
+        same = sameProfileFrame(proof, check.proof, index, row);
+      } else {
+        same = sameMenu(last, check.pixels, row);
+      }
       // A post-removal Guide is allowed once and only on an unchanged frame.
       if (performance.now() - stamp > 1350 || ((index !== 0 || (profile && taps > 0)) && !same)) {
         last = undefined;
@@ -338,6 +365,7 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
       }
       last = undefined;
       tapping = true; taps++;
+      if (closeInitialTab) closedInitialTab = true;
       if (profiles) {
         if (index === 0 || index === 6 || index === 7 || index === 8) profiles.reviewGuide = false;
         if (index === 6) profiles.settings = true;
@@ -357,6 +385,8 @@ export function accountActions(holder: HTMLElement, player: xStreamingPlayer, pa
         if (index === 14) inOptions = false;
         if (index === 19) { inOptions = false; guideSent = true; }
       } else if (game) {
+        movedInGuide = index === 2 || index === 3;
+        if (recoverGuide) recoveredGuide = guideSent = true;
         if (index === 0) { if (selections) postGuide = true; else guideSent = true; }
         if (index === 1) inOptions = sawMenu = true;
         if (index === 5 || select) inOptions = false;

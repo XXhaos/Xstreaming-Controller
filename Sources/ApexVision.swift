@@ -9,10 +9,17 @@ extension GameTile {
 
 enum ApexScreen: Equatable {
     case outside, unknown
+    case tab(GuidePage, Int)
     case guide(GameGuide), options(GameOptions)
     case libraryShortcut, gamesRail, installed(Int,Int,Bool), playCard
     case welcome, title, lobby, pause, confirmation
     var signedOut: Bool { self == .welcome || self == .title }
+    var canOpenGuide: Bool {
+        switch self {
+        case .outside, .gamesRail, .installed, .playCard: return true
+        default: return false
+        }
+    }
 }
 
 extension GuideImage {
@@ -220,9 +227,12 @@ extension GuideImage {
             return screen == .confirmation ? .unknown : screen
         }
         switch try gameScreen() {
+        case .tab(let page, let row):return .tab(page, row)
         case .guide(let g):return .guide(g)
         case .options(let o):return .options(o)
-        case .uncertain:return .unknown
+        case .uncertain:
+            // The library flyout has an inset outline, like a nested Guide.
+            return try libraryScreen() == .libraryShortcut ? .libraryShortcut : .unknown
         case .outside: return try libraryScreen() ?? .outside
         }
     }

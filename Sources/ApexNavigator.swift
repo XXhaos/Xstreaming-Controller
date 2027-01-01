@@ -30,14 +30,15 @@ enum ApexResult: Error, Equatable {
     private var submitted = false
     private(set) var needsView = false
     private var presses = 0
+    nonisolated static func read(_ data: Data, _ game: Bool) async -> ApexScreen? {
+        await Task.detached(priority: .userInitiated) {
+            autoreleasepool { try? GuideImage(data)?.apexScreen(inGame: game) }
+        }.value
+    }
     init(_ link: GameQuitSession, id: Int, generation: Int, permitted: @escaping () -> Bool,
          clock: @escaping () -> Double = {ProcessInfo.processInfo.systemUptime},
          pause: @escaping (Int) async -> Void = {try? await Task.sleep(nanoseconds:UInt64($0)*1_000_000)},
-         recognize: @escaping (Data,Bool) async -> ApexScreen? = { data,game in
-             await Task.detached(priority:.userInitiated) {
-                 autoreleasepool { try? GuideImage(data)?.apexScreen(inGame:game) }
-             }.value
-         }) {
+         recognize: @escaping (Data,Bool) async -> ApexScreen? = ApexNavigator.read) {
         self.link=link; self.id=id; self.generation=generation; self.permitted=permitted
         self.clock=clock; self.pause=pause; self.recognize=recognize
     }
@@ -55,9 +56,10 @@ enum ApexResult: Error, Equatable {
     }
     private func same(_ a:ApexScreen, _ b:ApexScreen) -> Bool {
         switch (a,b) {
+        case (.tab(let p,let x),.tab(let q,let y)):return p == q && abs(x-y)<6
         case (.guide(let x),.guide(let y)):
-            return abs(x.row-y.row)<6 && x.tiles.count==y.tiles.count &&
-                zip(x.tiles,y.tiles).allSatisfy { abs($0.row-$1.row)<8 && $0.title == $1.title }
+            let a=x.tiles.filter{GameTile.isApex($0.title)}, b=y.tiles.filter{GameTile.isApex($0.title)}
+            return a.count == b.count && a.count <= 1 && x.agrees(with:y,target:a.first,otherTarget:b.first)
         case (.options(let x),.options(let y)):
             return x.title == y.title && abs(x.row-y.row)<6 && x.application==y.application &&
                 x.inactive==y.inactive && abs((x.quit ?? 0)-(y.quit ?? 0))<6
@@ -96,7 +98,8 @@ enum ApexResult: Error, Equatable {
             case .sent:
                 if launch { submitted=true }
                 presses+=1
-                await pause([.guide,.inspect,.openRecent,.openInstalled,.resume,.reopenGuide,.seeAll,.play].contains(step) ? 460:255)
+                await pause([.guide,.inspect,.openRecent,.openInstalled,.resume,.reopenGuide,.seeAll,.play,
+                             .closeInitialOptions,.closeInitialTab].contains(step) ? 460:255)
                 return
             }
         }
@@ -203,14 +206,24 @@ enum ApexResult: Error, Equatable {
             try check()
             guard await link.beginApex(id,generation) else {return .noStream}
             var page=try await observe(12){ $0 != .unknown }
+            // An earlier operation may have left a context menu or a
+            // non-Home Guide tab open. B is allowed once, before navigation.
+            // An existing menu never grants a launch without a fresh inspect.
+            switch page {
+            case .tab(let tab,let row) where tab.canDismissForGames:
+                try await press(.closeInitialTab,row,from:page)
+                page=try await observe { $0.canOpenGuide }
+            case .options(let menu) where menu.isVerifiedMenu:
+                try await press(.closeInitialOptions,menu.row,from:page)
+                page=try await observe {
+                    guard case .guide(let g)=$0,let selected=g.selected else{return false}
+                    return GameTile.matches(selected.title,menu.title)
+                }
+            default: break
+            }
             // When the Xbox library or a details page is already open,
             // start from Guide again instead of activating the current tile.
-            let needsGuide:Bool
-            switch page {
-            case .outside,.gamesRail,.installed,.playCard:needsGuide=true
-            default:needsGuide=false
-            }
-            if needsGuide {
+            if page.canOpenGuide {
                 if page == .outside && link.info.activeGame == .apex {
                     if let bytes=await link.accountFrame(id,generation),
                        let visible=await recognize(bytes,true), visible != .unknown {
@@ -252,7 +265,12 @@ enum ApexResult: Error, Equatable {
             }
             guard case .guide(let current)=ready else{return false}
             try await press(.resume,current.row,from:ready)
-            var screen=try await observe(19,game:true) { p in
+            // Xbox reports the title before the studio logos and server
+            // connection finish. Wait only on a newly observed launch.
+            // This changes the observation budget, never the button gates.
+            let timeLeft = (link.info.apexStartedAt ?? -.infinity) + 65 - clock()
+            let initialWait = max(19, min(55, timeLeft))
+            var screen=try await observe(initialWait,game:true) { p in
                 self.link.info.activeGame == .apex && (p.signedOut || p == .lobby || p == .pause)
             }
             if (screen == .lobby || screen == .pause) && link.info.keys["View"]?.isEmpty != false {

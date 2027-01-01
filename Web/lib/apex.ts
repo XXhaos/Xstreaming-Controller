@@ -6,10 +6,10 @@ export const apexTitle = 175227487;
 export const apexKeys: ButtonName[] = [
   "Nexus", "DPadDown", "DPadUp", "Menu", "B", "A", "A", "A",
   "DPadRight", "DPadRight", "DPadDown", "DPadLeft", "A", "A",
-  "B", "A", "Menu", "View", "A", "Nexus",
+  "B", "A", "Menu", "View", "A", "Nexus", "B", "B",
 ];
 
-type Phase = "start" | "guide" | "inspect" | "tile" | "library" | "all" | "grid" | "opening" | "playing" |
+type Phase = "start" | "tabClosed" | "guide" | "inspect" | "tile" | "library" | "all" | "grid" | "opening" | "playing" |
   "exit" | "back" | "resumed" | "menu" | "view" | "confirmed" | "verified";
 
 /** A launch and a quit are disjoint even though they share a player.
@@ -29,7 +29,9 @@ export class ApexGate {
     if (this.launch) {
       const guide = p === "guide" || p === "start";
       switch (index) {
-        case 0: if (p === "start" && row === 0) return "guide"; break;
+        case 0: if ((p === "start" || p === "tabClosed") && row === 0) return "guide"; break;
+        case 20: if (p === "start" && row >= 130 && row <= 625) return "guide"; break;
+        case 21: if (p === "start" && row >= 85 && row <= 660) return "tabClosed"; break;
         case 1: case 2: if (guide && row >= 120 && row <= 585) return "guide"; break;
         case 3: if (guide && row >= 300 && row <= 570) return "inspect"; break;
         case 4: if (p === "inspect" && row >= 150 && row <= 540) return "tile"; break;

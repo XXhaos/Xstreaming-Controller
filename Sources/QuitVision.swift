@@ -22,6 +22,21 @@ struct GameGuide: Equatable {
     let row: Int
     let tiles: [GameTile]
     var selected: GameTile? { tiles.first { abs($0.row - row) <= 10 } }
+
+    // A refresh in the other recent titles must not stall the focused row.
+    // The target and any selected title still need two independent readings.
+    func agrees(with other: GameGuide, target: GameTile?, otherTarget: GameTile?) -> Bool {
+        func same(_ a: GameTile?, _ b: GameTile?) -> Bool {
+            guard let a, let b else { return a == nil && b == nil }
+            return abs(a.row - b.row) < 8 && GameTile.matches(a.title, b.title)
+        }
+        guard abs(row - other.row) < 6, same(selected, other.selected),
+              same(target, otherTarget) else { return false }
+        if target != nil { return true }
+        // A missing target can lead to the library or a "no game" result.
+        // Don't make either decision from an incomplete, changing list.
+        return tiles.count == other.tiles.count && zip(tiles, other.tiles).allSatisfy { same($0, $1) }
+    }
 }
 
 struct GameOptions: Equatable {
@@ -32,10 +47,24 @@ struct GameOptions: Equatable {
     let inactive: Bool
     var application = false
     var onQuit: Bool { quit.map { abs($0 - row) <= 5 } == true }
+    var isVerifiedMenu: Bool {
+        !title.isEmpty && (130...625).contains(row) &&
+            (application || (inactive && quit == nil) || (!inactive && quit != nil))
+    }
+}
+
+extension GuidePage {
+    var canDismissForGames: Bool {
+        switch self {
+        case .people, .chats, .activity, .capture, .profile: return true
+        default: return false
+        }
+    }
 }
 
 enum GameScreen: Equatable {
     case outside, uncertain
+    case tab(GuidePage, Int)
     case guide(GameGuide)
     case options(GameOptions)
 }
@@ -47,8 +76,17 @@ extension GuideImage {
         var key: String { GameTile.key(raw) }
         var text: String { raw.lowercased().filter { !$0.isWhitespace } }
     }
-    private func labels(_ x: Int, _ y: Int, _ width: Int, _ height: Int) throws -> [Label] {
-        guard let tile = image.cropping(to: CGRect(x: x, y: y, width: width, height: height)) else { return [] }
+    private func labels(_ x: Int, _ y: Int, _ width: Int, _ height: Int, scale: Int = 1) throws -> [Label] {
+        guard var tile = image.cropping(to: CGRect(x: x, y: y, width: width, height: height)) else { return [] }
+        if scale > 1 {
+            guard let ctx = CGContext(data: nil, width: width * scale, height: height * scale,
+                bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return [] }
+            ctx.interpolationQuality = .high
+            ctx.draw(tile, in: CGRect(x: 0, y: 0, width: width * scale, height: height * scale))
+            guard let enlarged = ctx.makeImage() else { return [] }
+            tile = enlarged
+        }
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
@@ -163,16 +201,43 @@ extension GuideImage {
     private static let exits: Set<String> = ["退出", "結束", "離開", "quit"]
     private static let supports: Set<String> = ["xboxsupport", "xbox支持", "xbox支援"]
 
+    private func verifiedHomeRows(_ top: [Label]) -> Bool {
+        let home = top.filter { abs($0.y - 158) < 12 && abs($0.x - 131) < 15 }
+        let library = top.filter { abs($0.y - 230) < 12 && abs($0.x - 131) < 15 }
+        return home.count == 1 && library.count == 1 && Self.homes.contains(home[0].text)
+            && Self.libraries.contains(library[0].text) && abs(home[0].x - library[0].x) <= 12
+    }
+
+    private func gameHomeVisible() throws -> Bool {
+        for scale in [1, 2] {
+            if try verifiedHomeRows(labels(105, 120, 280, 150, scale: scale)) { return true }
+        }
+        // In compressed video the icon can merge with the first character.
+        // The two independent line crops must still agree on both axes.
+        let home = try labels(118, 137, 200, 42, scale: 2)
+        let library = try labels(118, 208, 267, 46, scale: 2)
+        return verifiedHomeRows(home + library)
+    }
+
+    private func otherPanel(or fallback: GameScreen) throws -> GameScreen {
+        // Other Guide tabs have different focus heights. Opening Guide over
+        // one of them would actually close it. Exclude nested profile pickers.
+        guard let focus = focus() else { return fallback }
+        guard !focus.picker else { return .uncertain }
+        let page = try read(checkLogin: false).page
+        return page.canDismissForGames ? .tab(page, focus.middle) : .uncertain
+    }
+
     func gameScreen() throws -> GameScreen {
         let side = gameFocus(center: false)
         let center = gameFocus(center: true)
         guard side == nil || center == nil else { return .uncertain }
         if let row = center { return try optionScreen(row) }
-        guard let row = side else { return .outside }
-        let top = try labels(105, 120, 280, 150)
-        guard top.contains(where: { Self.homes.contains($0.text) && abs($0.y - 158) < 12 && abs($0.x - 131) < 15 }),
-            top.contains(where: { Self.libraries.contains($0.text) && abs($0.y - 230) < 12 && abs($0.x - 131) < 15 })
-        else { return .uncertain }
+        guard let row = side else { return try otherPanel(or: .outside) }
+        // Low bitrate frames often yield only "主". Never accept a fragment.
+        guard try gameHomeVisible() else {
+            return try otherPanel(or: .uncertain)
+        }
         let labels = try labels(124, 281, 269, 309).filter { (124...156).contains($0.x) }
         // A two-line remote-play/disconnect entry, when present, occupies
         // one whole slot. Never open options on it or use its owner's name.
@@ -194,8 +259,43 @@ extension GuideImage {
 
     private func optionScreen(_ row: Int) throws -> GameScreen {
         let menu = try labels(539, 145, 243, 455).filter { $0.x <= 564 }
+        let original = try parseOptions(menu, row: row)
+        guard original == .uncertain else { return original }
+        // Re-read only the body of a compact menu. Each pass must prove the
+        // entire structure by itself. Never fill gaps with guessed words, or
+        // turn a possible app or a visible Quit action into an inactive game.
+        guard (245...530).contains(row),
+              !menu.contains(where: { Self.appCards.contains($0.text) || Self.appManagers.contains($0.text) }),
+              menu.contains(where: { Self.supports.contains($0.text) && (490...530).contains($0.y) })
+        else { return .uncertain }
+        // The full panel, its text column and its compact body have different
+        // padding around the glyphs. Re-read them at 2x, then use 3x with a
+        // narrow or wide margin for small text. Stop before the renderer's
+        // freshness deadline even on a slower Mac.
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.85
+        let crops = [(539,145,243,455,2), (540,225,235,331,2), (537,240,232,296,2),
+                     (537,240,232,296,3), (542,242,230,306,3), (535,209,246,340,3)]
+        for (x, y, w, h, scale) in crops {
+            guard !Task.isCancelled, ProcessInfo.processInfo.systemUptime < deadline else { break }
+            let body = try labels(x, y, w, h, scale: scale).filter { $0.x <= 564 }
+            if body.contains(where: { Self.appCards.contains($0.text) || Self.appManagers.contains($0.text) }) {
+                return .uncertain
+            }
+            if case .options(let options) = try parseOptions(body, row: row),
+               !options.application, !(options.inactive && menu.contains(where: { Self.exits.contains($0.text) })) {
+                return .options(options)
+            }
+        }
+        return .uncertain
+    }
+
+    private func parseOptions(_ menu: [Label], row: Int) throws -> GameScreen {
         let cards = menu.filter { Self.cards.contains($0.text) }
-        let manage = menu.filter { Self.manages.contains($0.text) }
+        // Vision can mix the traditional 遊 with simplified 戏 in one label.
+        // Normalize script only for the fixed action, never for game titles.
+        let manage = menu.filter {
+            Self.manages.contains($0.text) || Self.manages.contains($0.text.replacingOccurrences(of: "遊", with: "游"))
+        }
         let exits = menu.filter { Self.exits.contains($0.text) }
         let help = menu.filter { Self.supports.contains($0.text) }
         // Apps such as Settings can precede a running game and also have
